@@ -120,7 +120,10 @@ src/
       batch_inference.py                 Batch inference (stub)
 
 workflows/
-  Finite-Graph-v4.pkl                    Reference Warped-IFW → DatasetSplit → FiniteGraphV4 pipeline
+  Finite-Graph-v4.pkl                    Warped-IFW → DatasetSplit → FiniteGraphV4 → Validator + Slice Video
+  Hp-Tuning-Concrete_dataset_*.pkl       Concrete CSV → TrainTestSplit → Scaler → MLP → Regressor Validator + Agent-based HP tuner
+  scaler_mlp_*.pkl                       Scalar regression demo: 3× Scaler / MLP variants compared in one Regressor Validator
+  pickle_loader.py                       CLI helper: print + Excel/CSV-export the contents of a workflow .pkl
 data/
   warped-ifw/                            Warped-IFW .npz chunks (10-timestep windows per simulation)
   ...                                    Other sample datasets (concrete_data.csv, NYC.csv, …)
@@ -131,7 +134,10 @@ scripts/
 test/
   testsuite.py                          Integration test runner
   test_finite_graph_v4.py                Smoke tests for the new Finite Graph v4 pipeline
-  test_workflows/                       Workflow PKL fixtures
+  test_workflows/
+    KRR_vs_MLP_vs_MLP_and_res_based_*.pkl  KRR vs MLP vs MLP+RBL comparison fixture (used by testsuite.py)
+    scaler_mlp_*.pkl                       Multi-model scaler+MLP comparison fixture (used by testsuite.py)
+    pickle_loader.py                       Same .pkl inspection helper as in workflows/
 ```
 
 ---
