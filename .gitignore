@@ -145,7 +145,7 @@ pnpm-debug.log*
 uploads/
 
 # Model files (if large)
-*.pkl
+# *.pkl
 *.h5
 *.hdf5
 *.pb
@@ -157,3 +157,4 @@ uploads/
 # *.json
 # *.xlsx
 # data/
+CLAUDE.md

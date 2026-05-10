@@ -8,7 +8,7 @@
 
 # SurroMod — Visual Surrogate Model Builder
 
-Visual workflow builder for surrogate models. Drag-and-drop ML/Surrogate pipelines on a canvas — regressors, feature engineering, HP tuning, postprocessing, GNN-based flow prediction — then execute the full pipeline from raw data to trained model and export.
+Visual workflow builder for surrogate models. Drag-and-drop ML/surrogate pipelines on a canvas — regressors, feature engineering, HP tuning, postprocessing, and the Finite Graph v4 GNN for transient 3D flow prediction — then execute the full pipeline from raw data to trained model and exports.
 
 I have read many papers where I always learned the most by looking at the visual abstract - I am a strongly visual learning type . I want to create an environment in which one can draw such a visual abstract with nice features such as an agent working on top, replacing costly HP tuning with an agent-based approach using just a few evaluations. Furthermore, I want to develop agent-based surrogate modeling using reliable building blocks.
 
@@ -18,9 +18,10 @@ Built with React / React Flow (frontend) and Python / FastAPI (backend).
 
 ![SurroMod Interface](./doc/pics/scaler_comparison.png)
 
-## 3D Field prediction pipeline 
+## Training and evaluating a graph based transient 3d-field prediction model (learns/predicts deltas from last timestep)
 
-![Workflow](./doc/pics/3d_field_prediction.png)
+![SurroMod Interface](./doc/pics/finitegraph.png)
+
 
 ## Youtube Video showing Agent based HP Tuning (click on picture below to open)
 
@@ -32,6 +33,9 @@ Built with React / React Flow (frontend) and Python / FastAPI (backend).
 python launcher.py             # install deps + start dev server
 python launcher.py --install   # force reinstall npm dependencies
 python launcher.py --build     # production build
+
+pytest test/testsuite.py -v               # scalar pipeline + LLM smoke tests
+pytest test/test_finite_graph_v4.py -v    # Finite Graph v4 wiring smoke tests
 ```
 
 Requires Node.js >= 18 and Python >= 3.10.
@@ -56,18 +60,17 @@ src/
       HPTunerAnalytics.tsx               Live iteration chart and best-config display for HP tuning
       OutputPanel.tsx                    Collapsible log/output stream panel
       nodes/
-        InputNode.tsx                    Scalar, 2D Field, 3D Field (Temporal Point Cloud), Geometry
-        RegressorNode.tsx                MLP, KRR, GraphFlowForecaster + stubs
+        InputNode.tsx                    Scalar (CSV / HDF5) + 3D Field (general; Warped-IFW today)
+        RegressorNode.tsx                MLP, KRR, FiniteGraphV4 + stubs
         ClassifierNode.tsx               RandomForest, SVM, DecisionTree, KNN, GradientBoosting, LR
-        FeatureEngineeringNode.tsx       All FE methods with named multi-port handles
-        ValidatorNode.tsx                Regressor/Classifier/FlowForecast validators
-        InferenceNode.tsx                Standard inference + flow model inference
+        FeatureEngineeringNode.tsx       PCA, Scaler, Autoencoder, DatasetSplit, FeatureNormalizer
+        ValidatorNode.tsx                Regressor / Classifier / Flow-Forecast-v4 / Relation Seeker
+        InferenceNode.tsx                Standard inference
         HPTunerNode.tsx                  Grid Search, Agent Based, Optimiser Based
         RBLNode.tsx                      Residual-Based Learning node
         RBLAggregatorNode.tsx            Aggregates base + residual predictions
-        PostProcessingNode.tsx           Field Slice Plot, Flow Metrics, Comparison Report, Validators
+        PostProcessingNode.tsx           Field Slice Video (Finite-Graph-v4 prediction visualisation)
         CodeExporterNode.tsx             Generates standalone Python training script
-        GRAMExporterNode.tsx             Model Exporter — packages model for GRaM @ ICLR 2026
 
   backend/                               Python / FastAPI processing
     server.py                            FastAPI server — pipeline/run, hp-tuner, export, workflow save/load
@@ -76,36 +79,34 @@ src/
     code_generator.py                    Generates standalone Python training scripts from workflow
     data_digester/
       scalar_data_digester.py            CSV / HDF5 scalar datasets
-      two_d_data_digester.py             2D spatial field data
-      temporal_point_cloud_field_digester.py  Temporal point-cloud fields (warped-ifw batch loader)
-      geometry_2d_digester.py            2D geometry / shape representations
+      three_d_data_digester.py           General 3D-field digester; dispatches by `format_mode`
+                                         (only Warped-IFW today; new formats plug in here)
       validators.py                      Input data validation helpers
+      utils/h5_loader.py                 Shared HDF5 loader
     feature_engineering/
       pca.py                             PCA dimensionality reduction
       scaler.py                          MinMax / Standard / LogTransform scaler
       autoencoder.py                     Deep autoencoder (PyTorch)
-      dataset_split.py                   Train/val/test split for scalar and 3D field data
+      dataset_split.py                   Train/val/test split (scalar mode + 3d_field chunk mode)
       feature_normalizer.py              Per-component or global feature normalisation
-      spatial_graph_builder.py           k-NN / radius graph construction (PyG edge_index + edge_attr)
-      surface_distance_feature.py        Signed/unsigned distance to surface + geometry mask
-      temporal_stack_flatten.py          Flatten time-series field into feature vectors
-      point_feature_fusion.py            Fuse position, velocity history, geometry, spectral features
-      spectral_decomposer.py             FFT / wavelet decomposition into low/high-frequency bands
-      hierarchical_graph_builder.py      Multi-scale graph (fine + coarse) for hierarchical U-Net
-      temporal_xlstm_encoder.py          xLSTM-based temporal encoder for velocity sequences
       rbl.py                             Residual-Based Learning node + aggregator
+    finite_graph/                        Self-contained Finite Graph v4 subpackage
+      core.py                            Data loading, FE, no-slip BC, training/eval/predict loops, Stats
+      postprocess.py                     Slice-video rendering + model loading
+      graph_ops.py                       kNN pool + directional neighbour-set construction (numpy)
+      models/finite_graph_v4.py          FiniteGraphModelV4 + inference / submission wrappers
     predictors/
       model_base.py                      Abstract base with registry, factory, lifecycle hooks
       regressors/
         mlp.py                           Multi-layer perceptron (implemented)
         krr.py                           Kernel Ridge Regression (implemented)
-        graph_flow_forecaster.py         GNN-based flow forecaster with hierarchical U-Net + xLSTM (implemented)
-        flow_loss.py                     Custom flow prediction loss (proximity + MSE)
+        finite_graph_v4.py               Pipeline wrapper around FiniteGraphModelV4 + core.train
         cnn.py / lstm.py / polynomial.py / neural_operator.py / pinn.py  (stubs)
       classifiers/
         random_forest.py / svm.py / decision_tree.py / knn.py / gradient_boosting.py / logistic_regression.py  (stubs)
     analyzers/
       regressor_validator.py             True-vs-predicted plots, R², MAE, RMSE per label
+      flow_forecast_v4_validator.py      Recomputes / forwards rel_l2, mae, mse on test_chunks
       classifier_validator.py            Accuracy, confusion matrix (stub)
       relation_seeker.py                 Feature correlation analysis (stub)
     hp_tuner/
@@ -113,21 +114,23 @@ src/
       grid_search.py                     Exhaustive grid search (stub)
       optimiser_based.py                 Bayesian / TPE optimisation (stub)
     postprocessing/
-      field_slice_plot.py                2D slice visualisation + video comparison mode
-      flow_metrics_summary.py            Per-timestep / per-component flow error metrics
-      flow_forecast_validator.py         GFF prediction validation with visual output
-      prediction_comparison_report.py    Side-by-side training history + slice plots
+      field_slice_video.py               Side-by-side GT / pred / error gif via finite_graph.postprocess
     inference/
-      flow_model_inference.py            GFF model inference on new point-cloud data (implemented)
-      gram_exporter.py                   Packages trained GFF for GRaM @ ICLR 2026 submission
       model_inference.py                 Standard model inference (stub)
       batch_inference.py                 Batch inference (stub)
 
 workflows/
-  3D-Field-Prediction_3535b822.pkl      Reference 3D flow prediction pipeline (warped-ifw / GRaM)
-data/                                   Sample datasets (concrete_data.csv, NYC.csv)
+  Finite-Graph-v4.pkl                    Reference Warped-IFW → DatasetSplit → FiniteGraphV4 pipeline
+data/
+  warped-ifw/                            Warped-IFW .npz chunks (10-timestep windows per simulation)
+  ...                                    Other sample datasets (concrete_data.csv, NYC.csv, …)
+scripts/
+  installation.py                        Project installation helper
+  test_llm.py                            Local-LLM smoke test
+  try_gold_reserve_v2.py                 Standalone Finite-Graph-v4 inference / gif renderer
 test/
   testsuite.py                          Integration test runner
+  test_finite_graph_v4.py                Smoke tests for the new Finite Graph v4 pipeline
   test_workflows/                       Workflow PKL fixtures
 ```
 
@@ -139,11 +142,8 @@ test/
 | Node | Status |
 |---|---|
 | Scalar (CSV / HDF5) | ✅ |
-| 2D Field | ✅ |
-| 3D Field — Temporal Point Cloud (warped-ifw batch) | ✅ |
-| 2D Geometry | ✅ |
+| 3D Field (general, dispatches by `format_mode`) — Warped-IFW | ✅ |
 | Time Series | stub |
-| 3D Geometry | stub |
 
 ### Feature Engineering
 | Node | Status |
@@ -151,15 +151,8 @@ test/
 | PCA | ✅ |
 | Scaler (MinMax / Standard / LogTransform) | ✅ |
 | Autoencoder | ✅ |
-| Dataset Split (scalar + 3D field, random / stratified) | ✅ |
+| Dataset Split (scalar mode + 3d_field chunk mode, random / stratified) | ✅ |
 | Feature Normalizer | ✅ |
-| Spatial Graph Builder (k-NN / radius, PyG) | ✅ |
-| Surface Distance Feature | ✅ |
-| Temporal Stack Flatten | ✅ |
-| Point Feature Fusion | ✅ |
-| Spectral Decomposer (FFT / wavelet) | ✅ |
-| Hierarchical Graph Builder (fine + coarse U-Net) | ✅ |
-| Temporal xLSTM Encoder | ✅ |
 | RBL / RBL Aggregator (residual-based learning) | ✅ |
 | Geometry Sampler | stub |
 
@@ -168,7 +161,7 @@ test/
 |---|---|
 | MLP | ✅ |
 | KRR | ✅ |
-| GraphFlowForecaster (hierarchical U-Net + xLSTM + proximity loss) | ✅ |
+| Finite Graph v4 (two-hop directional GNN, temporal Conv1d encoder, gated direction fusion) | ✅ |
 | LSTM / CNN / Polynomial / Neural Operator / PINN | stub |
 
 ### HP Tuning
@@ -182,18 +175,14 @@ test/
 | Node | Status |
 |---|---|
 | Regressor Validator (R², MAE, RMSE, true-vs-pred plots) | ✅ |
-| Flow Forecast Validator | ✅ |
-| Field Slice Plot (static + video comparison) | ✅ |
-| Flow Metrics Summary | ✅ |
-| Prediction Comparison Report | ✅ |
+| Flow Forecast v4 Validator (rel_l2, mae, mse on test_chunks) | ✅ |
+| Field Slice Video (GT / pred / error gif from a chosen test chunk) | ✅ |
 | Classifier Validator / Relation Seeker | stub |
 
 ### Inference & Export
 | Node | Status |
 |---|---|
-| Flow Model Inference (GFF) | ✅ |
-| Code Exporter (generates standalone `train.py`) | ✅ |
-| Model Exporter (GRaM @ ICLR 2026 package + optional PR) | ✅ |
+| Code Exporter (generates standalone `train.py` for scalar pipelines) | ✅ |
 | Standard / Batch Inference | stub |
 
 ---

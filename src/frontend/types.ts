@@ -6,12 +6,9 @@ import { type Node, type Edge } from '@xyflow/react';
  * Each InputKind maps 1-to-1 to a backend data digester:
  *   scalar       → ScalarDataDigester   (flat CSV or HDF5 scalar datasets)
  *   time_series  → TimeSeriesDigester   (sequential / temporal data)
- *   2d_field     → TwoDFieldDigester    (images, 2-D spatial fields)
  *   3d_field     → ThreeDFieldDigester  (volumetric / 3-D fields)
- *   2d_geometry  → Geometry2DDigester   (2-D shape representations)
- *   3d_geometry  → Geometry3DDigester   (3-D shape representations)
  */
-export type InputKind = 'scalar' | 'time_series' | '2d_field' | '3d_field' | '2d_geometry' | '3d_geometry';
+export type InputKind = 'scalar' | 'time_series' | '3d_field';
 
 export type NodeCategory =
   | 'input'
@@ -22,8 +19,7 @@ export type NodeCategory =
   | 'inference'
   | 'hp_tuner'
   | 'postprocessing'
-  | 'code_exporter'
-  | 'gram_exporter';
+  | 'code_exporter';
 
 // ─── Model types ────────────────────────────────────────────────────────────
 
@@ -35,7 +31,7 @@ export type RegressorModel =
   | 'Polynomial'
   | 'NeuralOperator'
   | 'PINN'
-  | 'GraphFlowForecaster';
+  | 'FiniteGraphV4';
 
 export type ClassifierModel =
   | 'RandomForest'
@@ -45,7 +41,7 @@ export type ClassifierModel =
   | 'GradientBoosting'
   | 'LogisticRegression';
 
-export type FeatureEngineeringMethod = 'PCA' | 'GeometrySampler' | 'Scaler' | 'Autoencoder' | 'SpatialGraphBuilder' | 'SurfaceDistanceFeature' | 'TemporalStackFlatten' | 'PointFeatureFusion' | 'DatasetSplit' | 'FeatureNormalizer' | 'SpectralDecomposer' | 'HierarchicalGraphBuilder' | 'TemporalXLSTMEncoder';
+export type FeatureEngineeringMethod = 'PCA' | 'GeometrySampler' | 'Scaler' | 'Autoencoder' | 'DatasetSplit' | 'FeatureNormalizer';
 
 export type ScalerType = 'MinMax' | 'Standard' | 'LogTransform';
 
@@ -55,10 +51,7 @@ export type HPTunerMethod = 'GridSearch' | 'AgentBased' | 'OptimiserBased';
 export type DatasetSplitDataKind = 'scalar' | '3d_field';
 
 /** Format modes for 3D Field input nodes. */
-export type ThreeDFieldFormat = 'Temporal Point Cloud Field';
-
-/** Format modes for 3D Geometry input nodes. */
-export type ThreeDGeometryFormat = 'Point Cloud Surface Mask';
+export type ThreeDFieldFormat = 'Warped-IFW';
 
 // ─── Hyperparameters ────────────────────────────────────────────────────────
 
@@ -111,7 +104,7 @@ export interface ClassifierNodeData extends Record<string, unknown> {
 export interface ValidatorNodeData extends Record<string, unknown> {
   label: string;
   category: 'validator';
-  validatorKind: 'classifier_validator' | 'regressor_validator' | 'relation_seeker' | 'flow_forecast_validator';
+  validatorKind: 'classifier_validator' | 'regressor_validator' | 'relation_seeker' | 'flow_forecast_v4_validator';
   /** Max number of true-vs-predicted plots per row (configurable layout) */
   plotsPerRow: number;
   /** Hyperparameters for specialised validators (e.g. flow forecast). */
@@ -130,8 +123,6 @@ export interface InferenceNodeData extends Record<string, unknown> {
   category: 'inference';
   modelSource: string;
   batchSize: number;
-  /** Specialised inference kind for flow pipelines. */
-  inferenceKind?: 'standard' | 'flow_model_inference';
   hyperparams?: HyperParams;
 }
 
@@ -201,10 +192,7 @@ export interface RBLAggregatorNodeData extends Record<string, unknown> {
   category: 'rbl_aggregator';
 }
 
-export type PostprocessingKind =
-  | 'field_slice_plot'
-  | 'flow_metrics_summary'
-  | 'prediction_comparison_report';
+export type PostprocessingKind = 'field_slice_video';
 
 export interface PostprocessingNodeData extends Record<string, unknown> {
   label: string;
@@ -226,23 +214,6 @@ export interface CodeExporterNodeData extends Record<string, unknown> {
   outputFilename?: string;
 }
 
-export interface GRAMExporterNodeData extends Record<string, unknown> {
-  label: string;
-  category: 'gram_exporter';
-  hyperparams: {
-    gram_repo_dir: string;
-    model_name: string;
-    team_name: string;
-    create_pr: boolean;
-    auto_push: boolean;
-    github_token: string;
-  };
-  exportStatus?: 'idle' | 'exporting' | 'done' | 'error';
-  exportDir?: string;
-  prUrl?: string;
-  exportError?: string;
-}
-
 export type SurroNodeData =
   | InputNodeData
   | RegressorNodeData
@@ -254,8 +225,7 @@ export type SurroNodeData =
   | RBLNodeData
   | RBLAggregatorNodeData
   | PostprocessingNodeData
-  | CodeExporterNodeData
-  | GRAMExporterNodeData;
+  | CodeExporterNodeData;
 
 // ─── Typed aliases for React Flow ───────────────────────────────────────────
 

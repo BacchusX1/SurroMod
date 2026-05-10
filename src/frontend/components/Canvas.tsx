@@ -25,7 +25,6 @@ import RBLNode from './nodes/RBLNode';
 import RBLAggregatorNode from './nodes/RBLAggregatorNode';
 import PostProcessingNode from './nodes/PostProcessingNode';
 import CodeExporterNode from './nodes/CodeExporterNode';
-import GRAMExporterNode from './nodes/GRAMExporterNode';
 
 // Register custom node types (keys must match node.type stored in the store)
 const nodeTypes = {
@@ -40,7 +39,6 @@ const nodeTypes = {
   rbl_aggregator: RBLAggregatorNode,
   postprocessing: PostProcessingNode,
   code_exporter: CodeExporterNode,
-  gram_exporter: GRAMExporterNode,
 };
 
 // ─── Sidebar ────────────────────────────────────────────────────────────────

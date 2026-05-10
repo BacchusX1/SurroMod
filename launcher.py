@@ -17,6 +17,7 @@ import os
 import platform
 import signal
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -156,6 +157,46 @@ def _cleanup_stale_processes() -> None:
     _kill_orphans_on_port(5173)  # Vite frontend
 
 
+def _port_open(host: str, port: int, timeout: float = 0.5) -> bool:
+    """Return True if *host:port* accepts a TCP connection."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _wait_for_backend(
+    proc: subprocess.Popen, host: str, port: int, *, timeout: float = 60.0,
+) -> bool:
+    """Poll the backend port until it accepts connections.
+
+    Returns True once the backend is reachable. Returns False (and prints a
+    diagnostic) if the backend exits before binding the port or the timeout
+    expires — in that case the caller should abort startup.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            print(
+                f"\n[ERROR] Backend exited with code {proc.returncode} "
+                f"before binding {host}:{port}.\n"
+                f"        Re-run uvicorn manually to see the traceback:\n"
+                f"        python -m uvicorn src.backend.server:app "
+                f"--host {host} --port {port}\n"
+            )
+            return False
+        if _port_open(host, port):
+            return True
+        time.sleep(0.25)
+
+    print(
+        f"\n[ERROR] Backend did not start listening on {host}:{port} "
+        f"within {timeout:.0f}s — aborting.\n"
+    )
+    return False
+
+
 # ─── Actions ─────────────────────────────────────────────────────────────────
 
 
@@ -182,11 +223,13 @@ def start_dev_server(npm: str) -> None:
     _cleanup_stale_processes()
 
     # ── Start Python backend ──────────────────────────────────────────────
+    backend_host = "127.0.0.1"
+    backend_port = 8000
     backend_cmd = [
         sys.executable, "-m", "uvicorn",
         "src.backend.server:app",
         "--host", "0.0.0.0",
-        "--port", "8000",
+        "--port", str(backend_port),
         "--reload",
         "--reload-dir", "src/backend",
     ]
@@ -200,6 +243,16 @@ def start_dev_server(npm: str) -> None:
         cwd=ROOT_DIR,
         start_new_session=True,
     )
+
+    # ── Wait until the backend is actually listening ─────────────────────
+    # Without this gate Vite starts proxying immediately and the browser
+    # opens to a wall of "ECONNREFUSED 127.0.0.1:8000" errors while the
+    # backend is still warming up (torch / numpy import, FastAPI startup).
+    print("  ⏳ Waiting for backend to bind port 8000 …")
+    if not _wait_for_backend(backend_proc, backend_host, backend_port):
+        _kill_process_tree(backend_proc, "Backend (uvicorn)")
+        sys.exit(1)
+    print("  ✔ Backend ready.")
 
     # ── Start Vite frontend ──────────────────────────────────────────────
     print("\n  → Frontend: npm run dev\n")
@@ -225,8 +278,23 @@ def start_dev_server(npm: str) -> None:
                         url = part
                         break
                 if url:
-                    print(f"\n  🌐 Opening {url} in your browser …\n")
-                    webbrowser.open(url)
+                    print(f"\n  🌐 SurroMod is running at {url}\n")
+                    # webbrowser.open shells out to xdg-open which is noisy on
+                    # WSL / headless setups (prints a wall of "$browser: not
+                    # found" lines) and isn't useful there. Suppress it unless
+                    # we're on macOS / Windows where it actually works.
+                    try:
+                        if sys.platform in ("darwin", "win32"):
+                            webbrowser.open(url)
+                        else:
+                            # Linux / WSL: try opening but silence stderr
+                            with open(os.devnull, "w") as devnull:
+                                subprocess.Popen(
+                                    ["xdg-open", url],
+                                    stdout=devnull, stderr=devnull,
+                                )
+                    except Exception:
+                        pass  # opening the browser is a nice-to-have
     except KeyboardInterrupt:
         shutdown()
         return

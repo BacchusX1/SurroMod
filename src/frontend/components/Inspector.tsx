@@ -18,7 +18,7 @@ import type {
   MultiModelValidatorResult,
   MultiModelEntry,
 } from '../types';
-import { categoryColor, advancedKeys } from '../utils';
+import { categoryColor, advancedKeys, hpHints } from '../utils';
 import { uploadFile, fetchStructure, runAgentHPTuning, stopAgentHPTuning } from '../api';
 import type { DataStructure, HPTuningDataInfo } from '../api';
 
@@ -119,20 +119,12 @@ const selectOptions: Record<string, { label: string; value: string }[]> = {
     { label: 'Random', value: 'random' },
     { label: 'Bayesian', value: 'bayesian' },
   ],
-  graph_mode: [
-    { label: 'K-Nearest Neighbours', value: 'knn' },
-    { label: 'Radius', value: 'radius' },
-  ],
-  flatten_order: [
-    { label: 'Time Major', value: 'time_major' },
-  ],
   format_mode: [
-    { label: 'Temporal Point Cloud Field', value: 'Temporal Point Cloud Field' },
-    { label: 'Point Cloud Surface Mask', value: 'Point Cloud Surface Mask' },
+    { label: 'Warped-IFW', value: 'Warped-IFW' },
   ],
   data_kind: [
     { label: 'Scalar (Regression)', value: 'scalar' },
-    { label: '3D Field (Warped / GRaM)', value: '3d_field' },
+    { label: '3D Field', value: '3d_field' },
   ],
   split_mode: [
     { label: 'Random', value: 'random' },
@@ -202,10 +194,12 @@ function HyperParamsEditor({
   hyperparams,
   onChange,
   filterKeys,
+  hints = hpHints,
 }: {
   hyperparams: HyperParams;
   onChange: (key: string, value: string | number | boolean) => void;
   filterKeys?: (key: string) => boolean;
+  hints?: Record<string, string>;
 }) {
   const entries = filterKeys
     ? Object.entries(hyperparams).filter(([key]) => filterKeys(key))
@@ -219,12 +213,13 @@ function HyperParamsEditor({
     <>
       {entries.map(([key, value]) => {
         const label = key.replace(/_/g, ' ');
+        const hint = hints?.[key];
 
         // Boolean → checkbox
         if (typeof value === 'boolean') {
           return (
             <label key={key} className="inspector__field inspector__field--checkbox">
-              <span>{label}</span>
+              <span title={hint}>{label}</span>
               <input
                 type="checkbox"
                 checked={value}
@@ -238,7 +233,7 @@ function HyperParamsEditor({
         if (selectOptions[key] && typeof value === 'string') {
           return (
             <label key={key} className="inspector__field">
-              <span>{label}</span>
+              <span title={hint}>{label}</span>
               <select value={value} onChange={(e) => onChange(key, e.target.value)}>
                 {selectOptions[key].map((opt) => (
                   <option key={opt.value} value={opt.value}>
@@ -254,7 +249,7 @@ function HyperParamsEditor({
         if (typeof value === 'number') {
           return (
             <label key={key} className="inspector__field">
-              <span>{label}</span>
+              <span title={hint}>{label}</span>
               <input
                 type="number"
                 value={value}
@@ -268,7 +263,7 @@ function HyperParamsEditor({
         // String fallback → text input
         return (
           <label key={key} className="inspector__field">
-            <span>{label}</span>
+            <span title={hint}>{label}</span>
             <input
               type="text"
               value={value as string}
@@ -577,37 +572,6 @@ const defaultNumericRanges: Record<string, { min: number; max: number; step?: nu
   early_stopping_patience: { min: 1, max: 100, step: 1 },
   physics_loss_weight: { min: 0.0, max: 10, step: 0.01 },
   output_dim: { min: 1, max: 256, step: 1 },
-  // GFF-specific
-  hidden_dim: { min: 32, max: 512, step: 32 },
-  num_message_passing_layers: { min: 1, max: 6, step: 1 },
-  num_epochs: { min: 10, max: 2000, step: 10 },
-  // SpatialGraphBuilder
-  k: { min: 4, max: 64, step: 1 },
-  radius: { min: 0.001, max: 1.0, step: 0.001 },
-  max_neighbors: { min: 4, max: 128, step: 4 },
-  // SpectralDecomposer
-  cutoff_freq: { min: 0.05, max: 1.0, step: 0.05 },
-  wavelet_levels: { min: 1, max: 6, step: 1 },
-  // HierarchicalGraphBuilder
-  fine_k: { min: 4, max: 32, step: 1 },
-  coarse_ratio: { min: 0.02, max: 0.3, step: 0.01 },
-  coarse_k: { min: 4, max: 32, step: 1 },
-  k_unpool: { min: 1, max: 8, step: 1 },
-  // TemporalXLSTMEncoder
-  head_dim: { min: 4, max: 64, step: 4 },
-  // GFF hierarchical
-  xlstm_head_dim: { min: 4, max: 64, step: 4 },
-  xlstm_num_layers: { min: 1, max: 6, step: 1 },
-  xlstm_output_dim: { min: 16, max: 256, step: 16 },
-  num_fine_mp_layers: { min: 1, max: 8, step: 1 },
-  num_coarse_mp_layers: { min: 1, max: 8, step: 1 },
-  proximity_loss_weight: { min: 0.0, max: 10.0, step: 0.5 },
-  proximity_sigma: { min: 0.001, max: 0.2, step: 0.001 },
-  // FieldSlicePlot
-  iso_grid_res: { min: 100, max: 1200, step: 100 },
-  contour_levels: { min: 5, max: 64, step: 1 },
-  body_outline_lw: { min: 0.2, max: 4.0, step: 0.2 },
-  num_samples_per_set: { min: 1, max: 10, step: 1 },
 };
 
 /**
@@ -1552,150 +1516,38 @@ export default function Inspector() {
               </button>
             )}
 
-            {/* ── 3D Field format options ── */}
+            {/* ── 3D Field general digester ── */}
             {(data as InputNodeData).inputKind === '3d_field' && (
               <>
                 <div className="inspector__section-title">Format</div>
                 <label className="inspector__field">
                   <span>Format mode</span>
                   <select
-                    value={(data as InputNodeData).hyperparams?.format_mode as string ?? 'Temporal Point Cloud Field'}
+                    value={(data as InputNodeData).hyperparams?.format_mode as string ?? 'Warped-IFW'}
                     onChange={(e) =>
                       updateNodeData(selectedNodeId, {
                         hyperparams: { ...(data as InputNodeData).hyperparams, format_mode: e.target.value },
                       } as Partial<SurroNodeData>)
                     }
                   >
-                    <option value="Temporal Point Cloud Field">Temporal Point Cloud Field</option>
+                    <option value="Warped-IFW">Warped-IFW</option>
                   </select>
                 </label>
-                {(data as InputNodeData).hyperparams?.format_mode === 'Temporal Point Cloud Field' && (
-                  <>
-                    <div className="inspector__section-title">Data Directory (Batch Mode)</div>
-                    <label className="inspector__field">
-                      <span>Directory path</span>
-                      <input
-                        type="text"
-                        placeholder="/path/to/gram/npz/files"
-                        value={(data as InputNodeData).hyperparams?.batch_dir as string ?? ''}
-                        onChange={(e) =>
-                          updateNodeData(selectedNodeId, {
-                            hyperparams: { ...(data as InputNodeData).hyperparams, batch_dir: e.target.value },
-                          } as Partial<SurroNodeData>)
-                        }
-                      />
-                    </label>
-                    <p className="inspector__hint" style={{ fontSize: '0.68rem', opacity: 0.6, margin: '0 0 8px' }}>
-                      Set a directory to enable batch mode. Leave empty for single-file mode (drop file above).
-                    </p>
-
-                    <div className="inspector__section-title">GRaM Dataset Options</div>
-                    <label className="inspector__field">
-                      <span>Geometry filter</span>
-                      <input
-                        type="text"
-                        placeholder="e.g. airfoil01, airfoil02 (empty = all)"
-                        value={(data as InputNodeData).hyperparams?.geometry_filter as string ?? ''}
-                        onChange={(e) =>
-                          updateNodeData(selectedNodeId, {
-                            hyperparams: { ...(data as InputNodeData).hyperparams, geometry_filter: e.target.value },
-                          } as Partial<SurroNodeData>)
-                        }
-                      />
-                    </label>
-                    <p className="inspector__hint" style={{ fontSize: '0.68rem', opacity: 0.6, margin: '0 0 6px' }}>
-                      Comma-separated geometry IDs to include. Leave empty to train on all geometries.
-                    </p>
-
-                    <label className="inspector__field">
-                      <span>Max files (0 = all)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={Number((data as InputNodeData).hyperparams?.max_files ?? 0)}
-                        onChange={(e) =>
-                          updateNodeData(selectedNodeId, {
-                            hyperparams: { ...(data as InputNodeData).hyperparams, max_files: parseInt(e.target.value, 10) || 0 },
-                          } as Partial<SurroNodeData>)
-                        }
-                      />
-                    </label>
-                    <p className="inspector__hint" style={{ fontSize: '0.68rem', opacity: 0.6, margin: '0 0 6px' }}>
-                      Limit the number of files loaded for fast training runs.
-                    </p>
-
-                    <label className="inspector__field">
-                      <span>Max simulations (0 = all)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={Number((data as InputNodeData).hyperparams?.max_simulations ?? 0)}
-                        onChange={(e) =>
-                          updateNodeData(selectedNodeId, {
-                            hyperparams: { ...(data as InputNodeData).hyperparams, max_simulations: parseInt(e.target.value, 10) || 0 },
-                          } as Partial<SurroNodeData>)
-                        }
-                      />
-                    </label>
-                    <p className="inspector__hint" style={{ fontSize: '0.68rem', opacity: 0.6, margin: '0 0 6px' }}>
-                      Limit unique simulations loaded. All windows per chosen simulation are kept.
-                    </p>
-
-                    <label className="inspector__field">
-                      <span>Max points / downsample (0 = no limit)</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step={100}
-                        value={Number((data as InputNodeData).hyperparams?.max_points ?? 0)}
-                        onChange={(e) =>
-                          updateNodeData(selectedNodeId, {
-                            hyperparams: { ...(data as InputNodeData).hyperparams, max_points: parseInt(e.target.value, 10) || 0 },
-                          } as Partial<SurroNodeData>)
-                        }
-                      />
-                    </label>
-                    <p className="inspector__hint" style={{ fontSize: '0.68rem', opacity: 0.6, margin: '0 0 6px' }}>
-                      Subsample each mesh to this many points for fast tests. Keeps airfoil surface points.
-                    </p>
-
-                    <div className="inspector__section-title">Field Selection</div>
-                    {(['field_select_pos', 'field_select_velocity_in', 'field_select_velocity_out', 'field_select_t'] as const).map((key) => (
-                      <label key={key} className="inspector__field inspector__field--checkbox">
-                        <span>{key.replace('field_select_', '').replace(/_/g, ' ')}</span>
-                        <input
-                          type="checkbox"
-                          checked={Boolean((data as InputNodeData).hyperparams?.[key] ?? true)}
-                          onChange={(e) =>
-                            updateNodeData(selectedNodeId, {
-                              hyperparams: { ...(data as InputNodeData).hyperparams, [key]: e.target.checked },
-                            } as Partial<SurroNodeData>)
-                          }
-                        />
-                      </label>
-                    ))}
-                  </>
+                {(data as InputNodeData).hyperparams?.format_mode === 'Warped-IFW' && (
+                  <label className="inspector__field">
+                    <span>Data directory</span>
+                    <input
+                      type="text"
+                      placeholder="data/warped-ifw"
+                      value={(data as InputNodeData).hyperparams?.data_dir as string ?? 'data/warped-ifw'}
+                      onChange={(e) =>
+                        updateNodeData(selectedNodeId, {
+                          hyperparams: { ...(data as InputNodeData).hyperparams, data_dir: e.target.value },
+                        } as Partial<SurroNodeData>)
+                      }
+                    />
+                  </label>
                 )}
-              </>
-            )}
-
-            {/* ── 3D Geometry format options ── */}
-            {(data as InputNodeData).inputKind === '3d_geometry' && (
-              <>
-                <div className="inspector__section-title">Format</div>
-                <label className="inspector__field">
-                  <span>Format mode</span>
-                  <select
-                    value={(data as InputNodeData).hyperparams?.format_mode as string ?? 'Point Cloud Surface Mask'}
-                    onChange={(e) =>
-                      updateNodeData(selectedNodeId, {
-                        hyperparams: { ...(data as InputNodeData).hyperparams, format_mode: e.target.value },
-                      } as Partial<SurroNodeData>)
-                    }
-                  >
-                    <option value="Point Cloud Surface Mask">Point Cloud Surface Mask</option>
-                  </select>
-                </label>
               </>
             )}
 
@@ -1790,7 +1642,7 @@ export default function Inspector() {
                 <option value="classifier_validator">Classifier Validator</option>
                 <option value="regressor_validator">Regressor Validator</option>
                 <option value="relation_seeker">Relation Seeker</option>
-                <option value="flow_forecast_validator">Flow Forecast Validator</option>
+                <option value="flow_forecast_v4_validator">Flow Forecast v4 Validator</option>
               </select>
             </label>
 
@@ -1847,15 +1699,6 @@ export default function Inspector() {
                 }
               />
             </label>
-            {(data as InferenceNodeData).inferenceKind === 'flow_model_inference' && (
-              <>
-                <div className="inspector__section-title">Flow Inference Parameters</div>
-                <HyperParamsEditor
-                  hyperparams={(data as InferenceNodeData).hyperparams ?? {}}
-                  onChange={handleHyperparamChange}
-                />
-              </>
-            )}
           </>
         )}
 
@@ -2046,93 +1889,6 @@ export default function Inspector() {
             Computes ŷ = z + r (primary prediction + residual correction).
           </p>
         )}
-
-        {/* ── GRaM Exporter ─────────────────────────────────────────────── */}
-        {data.category === 'gram_exporter' && (() => {
-          const gd = data as import('../types').GRAMExporterNodeData;
-          const hp = gd.hyperparams ?? {} as typeof gd.hyperparams;
-          const setHp = (patch: Partial<typeof hp>) =>
-            updateNodeData(selectedNodeId, {
-              hyperparams: { ...hp, ...patch },
-            } as Partial<import('../types').SurroNodeData>);
-          return (
-            <>
-              <div className="inspector__section-title">GRaM Submission Settings</div>
-
-              <label className="inspector__field">
-                <span>GRaM Repo Dir</span>
-                <input type="text" value={hp.gram_repo_dir ?? './gram_repo'}
-                  placeholder="./gram_repo"
-                  onChange={(e) => setHp({ gram_repo_dir: e.target.value })} />
-              </label>
-
-              <label className="inspector__field">
-                <span>Model Name</span>
-                <input type="text" value={hp.model_name ?? 'surromod_gff'}
-                  placeholder="surromod_gff"
-                  onChange={(e) => setHp({ model_name: e.target.value })} />
-              </label>
-
-              <label className="inspector__field">
-                <span>Team Name</span>
-                <input type="text" value={hp.team_name ?? ''}
-                  placeholder="Your Team Name"
-                  onChange={(e) => setHp({ team_name: e.target.value })} />
-              </label>
-
-              <label className="inspector__field inspector__field--toggle">
-                <span>Auto Push Branch</span>
-                <input type="checkbox" checked={!!hp.auto_push}
-                  onChange={(e) => setHp({ auto_push: e.target.checked })} />
-              </label>
-
-              <label className="inspector__field inspector__field--toggle">
-                <span>Create PR automatically</span>
-                <input type="checkbox" checked={!!hp.create_pr}
-                  onChange={(e) => setHp({ create_pr: e.target.checked })} />
-              </label>
-
-              {(hp.auto_push || hp.create_pr) && (
-                <label className="inspector__field">
-                  <span>GitHub Token</span>
-                  <input type="password" value={hp.github_token ?? ''}
-                    placeholder="ghp_…"
-                    onChange={(e) => setHp({ github_token: e.target.value })} />
-                </label>
-              )}
-
-              {gd.exportStatus === 'done' && gd.exportDir && (
-                <p className="inspector__hint" style={{ color: '#34d399', fontSize: '0.8rem', margin: '0.5rem 0' }}>
-                  ✔ Exported to: <code>{gd.exportDir}</code>
-                </p>
-              )}
-              {gd.exportStatus === 'done' && gd.prUrl && (
-                <p className="inspector__hint" style={{ color: '#34d399', fontSize: '0.8rem', margin: '0.25rem 0' }}>
-                  PR: <code>{gd.prUrl}</code>
-                </p>
-              )}
-              {gd.exportStatus === 'error' && gd.exportError && (
-                <p className="inspector__hint" style={{ color: '#f87171', fontSize: '0.8rem', margin: '0.5rem 0' }}>
-                  ✘ {gd.exportError}
-                </p>
-              )}
-
-              <p className="inspector__hint" style={{ fontSize: '0.75rem', opacity: 0.65, margin: '0.4rem 0' }}>
-                Export runs automatically at the end of each pipeline run.
-                Use the button below to re-export after the pipeline has already been trained.
-              </p>
-
-              <button
-                className="btn btn--run"
-                style={{ marginTop: 8 }}
-                disabled={gd.exportStatus === 'exporting'}
-                onClick={() => useStore.getState().gramExport(selectedNodeId)}
-              >
-                {gd.exportStatus === 'exporting' ? '⏳ Exporting…' : '🏆 Export to GRaM'}
-              </button>
-            </>
-          );
-        })()}
 
         {/* ── Code Exporter ─────────────────────────────────────────────── */}
         {data.category === 'code_exporter' && (() => {

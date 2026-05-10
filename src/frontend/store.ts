@@ -37,8 +37,19 @@ const _redoStack: HistoryEntry[] = [];
 /** Whether a node drag is currently in progress (to avoid flooding the stack). */
 let _isDragging = false;
 
-/** AbortController for the currently running pipeline fetch. */
+/** AbortController for the currently running pipeline fetch / poll loop. */
 let _pipelineAbortController: AbortController | null = null;
+
+/** Sleep that rejects immediately when the AbortController fires. */
+function _abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    }, { once: true });
+  });
+}
 
 /** Deep-clone the current canvas state into a history entry. */
 function _snapshot(state: { nodes: SurroNode[]; edges: SurroEdge[] }): HistoryEntry {
@@ -128,7 +139,6 @@ interface StoreState {
   stopEverything: () => Promise<void>;
   clearResults: () => void;
   exportCode: (nodeId: string) => Promise<void>;
-  gramExport: (nodeId: string) => Promise<void>;
 
   // Output panel actions
   toggleOutputPanel: () => void;
@@ -520,6 +530,7 @@ const useStore = create<StoreState>((set, get) => ({
     set({ pipelineRunning: true, pipelineError: null, nodeResults: {} });
 
     _pipelineAbortController = new AbortController();
+    const signal = _pipelineAbortController.signal;
 
     try {
       const payload = {
@@ -528,24 +539,39 @@ const useStore = create<StoreState>((set, get) => ({
         seed: state.globalSeed,
       };
 
-      const res = await fetch('/api/pipeline/run', {
+      // POST returns immediately with a job_id — no more browser timeout.
+      const startRes = await fetch('/api/pipeline/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: _pipelineAbortController.signal,
+        signal,
       });
+      const startJson = await startRes.json();
 
-      const json = await res.json();
-
-      if (!json.ok) {
-        set({ pipelineRunning: false, pipelineError: json.error ?? 'Unknown error' });
+      if (!startJson.ok) {
+        set({ pipelineRunning: false, pipelineError: startJson.error ?? 'Unknown error' });
         return;
       }
 
-      set({
-        pipelineRunning: false,
-        nodeResults: json.node_results ?? {},
-      });
+      const jobId: string = startJson.job_id;
+
+      // Poll until done, error, or aborted.
+      while (true) {
+        await _abortableSleep(2000, signal);
+
+        const pollRes = await fetch(`/api/pipeline/poll/${jobId}`, { signal });
+        const pollJson = await pollRes.json();
+
+        if (pollJson.status === 'done') {
+          set({ pipelineRunning: false, nodeResults: pollJson.node_results ?? {} });
+          break;
+        }
+        if (pollJson.status === 'error') {
+          set({ pipelineRunning: false, pipelineError: pollJson.error ?? 'Pipeline failed' });
+          break;
+        }
+        // status === 'running' — keep polling
+      }
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         set({ pipelineRunning: false, pipelineError: null });
@@ -627,64 +653,6 @@ const useStore = create<StoreState>((set, get) => ({
                   exportStatus: json.ok ? 'done' : 'error',
                   exportPath: json.ok ? json.output_path : undefined,
                   exportError: json.ok ? undefined : (json.error ?? 'Export failed'),
-                } as import('./types').SurroNodeData,
-              }
-            : n,
-        ),
-      });
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      set({
-        nodes: get().nodes.map((n) =>
-          n.id === nodeId
-            ? { ...n, data: { ...n.data, exportStatus: 'error', exportError: msg } as import('./types').SurroNodeData }
-            : n,
-        ),
-      });
-    }
-  },
-
-  gramExport: async (nodeId: string) => {
-    const state = get();
-
-    set({
-      nodes: state.nodes.map((n) =>
-        n.id === nodeId
-          ? { ...n, data: { ...n.data, exportStatus: 'exporting', exportError: undefined } as import('./types').SurroNodeData }
-          : n,
-      ),
-    });
-
-    try {
-      const currentState = get();
-      const payload = {
-        nodes: currentState.nodes.map((n) => ({ id: n.id, type: n.type, data: n.data })),
-        edges: currentState.edges.map((e) => ({
-          source: e.source, target: e.target,
-          sourceHandle: e.sourceHandle, targetHandle: e.targetHandle,
-        })),
-        exporter_node_id: nodeId,
-      };
-
-      const res = await fetch('/api/pipeline/gram-export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      const json = await res.json();
-
-      set({
-        nodes: get().nodes.map((n) =>
-          n.id === nodeId
-            ? {
-                ...n,
-                data: {
-                  ...n.data,
-                  exportStatus: json.ok ? 'done' : 'error',
-                  exportDir:  json.ok ? json.export_dir  : undefined,
-                  prUrl:      json.ok ? json.pr_url      : undefined,
-                  exportError: json.ok ? undefined : (json.error ?? 'GRaM export failed'),
                 } as import('./types').SurroNodeData,
               }
             : n,

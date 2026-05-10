@@ -78,31 +78,34 @@ export const regressorDefaults: Record<RegressorModel, HyperParams> = {
     learning_rate: 0.001,
     epochs: 200,
   },
-  GraphFlowForecaster: {
-    latent_dim: 64,
-    hidden_dim: 128,
-    num_message_passing_layers: 3,
-    aggregation_mode: 'mean',
-    skip_connection_mode: 'none',
-    dropout: 0.0,
-    use_edge_attr: true,
-    baseline_mode: 'none',
-    learning_rate: 0.001,
-    batch_size: 4,
-    num_epochs: 100,
-    optimizer: 'Adam',
-    weight_decay: 0.0001,
-    scheduler: 'plateau',
-    early_stopping_patience: 15,
-    // Hierarchical U-Net + xLSTM HPs
-    xlstm_head_dim: 16,
-    xlstm_num_layers: 2,
-    xlstm_output_dim: 64,
-    include_pressure_in_encoder: true,
-    num_fine_mp_layers: 2,
-    num_coarse_mp_layers: 3,
-    proximity_loss_weight: 3.0,
-    proximity_sigma: 0.02,
+  FiniteGraphV4: {
+    // Model architecture
+    in_ch: 26,
+    hidden: 192,
+    latent: 192,
+    k1: 24,
+    k2: 12,
+    n_attn_heads: 4,
+    out_heads: 5,
+    out_ch_per_head: 3,
+    shared_weights: false,
+    dropout: 0.05,
+    temporal_hidden: 96,
+    // Inference
+    k_pool: 128,
+    inference_batch: 768,
+    // Training
+    epochs: 200,
+    lr: 0.0003,
+    weight_decay: 1e-5,
+    amp: true,
+    div_weight: 0.0,
+    mom_weight: 0.01,
+    enstrophy_weight: 0.0,
+    warmup_epochs: 0,
+    early_stopping_patience: 0,
+    progress_every: 20,
+    seed: 0,
   },
 };
 
@@ -168,33 +171,6 @@ export const featureEngineeringDefaults: Record<FeatureEngineeringMethod, HyperP
     epochs: 100,
     batch_size: 32,
   },
-  SpatialGraphBuilder: {
-    graph_mode: 'knn',
-    k: 16,
-    radius: 0.1,
-    max_neighbors: 32,
-    include_relative_displacement: true,
-    include_distance: true,
-    self_loops: false,
-  },
-  SurfaceDistanceFeature: {
-    return_vector: false,
-    normalize_distance: false,
-  },
-  TemporalStackFlatten: {
-    flatten_order: 'time_major',
-    source_field: 'velocity_in',
-    output_field: 'velocity_history_features',
-  },
-  PointFeatureFusion: {
-    include_pos: true,
-    include_velocity_history: true,
-    include_geometry_mask: true,
-    include_dist_to_surface: true,
-    include_nearest_surface_vec: false,
-    include_pressure: false,
-    include_low_freq: false,
-  },
   DatasetSplit: {
     data_kind: 'scalar',
     split_mode: 'random',
@@ -208,25 +184,6 @@ export const featureEngineeringDefaults: Record<FeatureEngineeringMethod, HyperP
     normalizer_mode: 'standard',
     per_component: false,
     epsilon: 1e-8,
-  },
-  SpectralDecomposer: {
-    spectral_method: 'fft',
-    cutoff_freq: 0.2,
-    wavelet: 'db4',
-    wavelet_levels: 2,
-  },
-  HierarchicalGraphBuilder: {
-    fine_k: 8,
-    coarse_ratio: 0.08,
-    coarse_k: 8,
-    k_unpool: 3,
-    normalize_edge_attr: true,
-  },
-  TemporalXLSTMEncoder: {
-    head_dim: 16,
-    num_layers: 2,
-    output_dim: 64,
-    include_pressure: true,
   },
 };
 
@@ -253,27 +210,21 @@ export const hpTunerDefaults: Record<HPTunerMethod, HyperParams> = {
 };
 
 export const postprocessingDefaults: Record<PostprocessingKind, HyperParams> = {
-  field_slice_plot: {
-    slice_plane: 'xy',
-    slice_quantile: 0.5,
-    field_component: 'magnitude',
-    timestep: -1,
-    grid_resolution: 100,
-  },
-  flow_metrics_summary: {
-    include_per_timestep: true,
-    include_per_component: true,
-  },
-  prediction_comparison_report: {
-    include_training_history: true,
-    include_slice_plots: true,
+  field_slice_video: {
+    case_index: 0,
+    plane: 'xz',
+    slice_idx: 1,
+    quantity: 'velocity_magnitude',
+    model_name: 'fg4',
   },
 };
 
 // ─── Advanced hyperparameter keys ───────────────────────────────────────────
 // Keys listed here will appear in the "Advanced" tab rather than "Basic".
+// Rule of thumb: Basic = "first things you'd touch"; Advanced = tuning/research.
 
 export const advancedKeys: Set<string> = new Set([
+  // ── Generic ML (all models) ──────────────────────────────────────────────
   'optimizer',
   'loss_function',
   'weight_init',
@@ -290,17 +241,48 @@ export const advancedKeys: Set<string> = new Set([
   'layer_sizes',
   'coef0',
   'output_dim',
+  'scheduler',
+  // ── Dataset split — reproducibility ─────────────────────────────────────
+  'random_seed',
+  'shuffle',
+  'data_kind',
+  // ── Feature normalizer — precision ───────────────────────────────────────
+  'per_component',
+  'epsilon',
 ]);
+
+// ─── Hyperparameter hints ────────────────────────────────────────────────────
+// Shown as tooltips when hovering over a parameter label in the Inspector.
+
+export const hpHints: Record<string, string> = {
+  // ── Dataset Split ────────────────────────────────────────────────────────
+  train_ratio: 'Fraction of samples used for training.',
+  val_ratio: 'Fraction used for validation (early stopping monitor).',
+  test_ratio: 'Fraction held out for final evaluation.',
+  split_mode: 'Random shuffles before splitting; Sequential preserves temporal order.',
+  random_seed: 'RNG seed for reproducible splits.',
+  shuffle: 'Shuffle samples before splitting.',
+  data_kind: 'Problem type — determines which metrics and targets are used.',
+  // ── Feature Normalizer ───────────────────────────────────────────────────
+  normalizer_mode: 'Normalisation strategy applied to features.',
+  per_component: 'Compute separate normalisation statistics for each feature dimension.',
+  epsilon: 'Small constant added to the standard deviation to avoid division by zero.',
+  // ── Generic training ─────────────────────────────────────────────────────
+  learning_rate: 'Initial learning rate for the optimizer.',
+  batch_size: 'Number of samples per gradient step.',
+  optimizer: 'Gradient descent algorithm. AdamW adds decoupled L2 regularisation and is recommended.',
+  weight_decay: 'L2 regularisation coefficient (AdamW decouples it from the adaptive learning rate).',
+  scheduler: 'Learning-rate schedule. "cosine" anneals from lr → 0 over num_epochs.',
+  early_stopping_patience: 'Stop training if the monitored loss does not improve for this many epochs.',
+  dropout: 'Dropout probability applied after each hidden layer in MLPs.',
+};
 
 // ─── Palette items ──────────────────────────────────────────────────────────
 
 const inputKinds: { kind: import('./types').InputKind; label: string }[] = [
   { kind: 'scalar', label: 'Scalar Data' },
   { kind: 'time_series', label: 'Time Series' },
-  { kind: '2d_field', label: '2D Field' },
   { kind: '3d_field', label: '3D Field' },
-  { kind: '2d_geometry', label: '2D Geometry' },
-  { kind: '3d_geometry', label: '3D Geometry' },
 ];
 
 const inputItems: PaletteItem[] = inputKinds.map(({ kind, label }) => {
@@ -315,29 +297,19 @@ const inputItems: PaletteItem[] = inputKinds.map(({ kind, label }) => {
     labels: [],
   };
 
-  // Add default hyperparams for specialised 3D formats
+  // Default hyperparams for the general 3D-field digester. Phase 3 fills in
+  // format-specific options (Warped-IFW, etc.).
   if (kind === '3d_field') {
     base.hyperparams = {
-      format_mode: 'Temporal Point Cloud Field',
-      field_select_velocity_in: true,
-      field_select_velocity_out: true,
-      field_select_pos: true,
-      field_select_t: true,
-      batch_dir: '',
-      max_files: 0,
-      max_points: 0,
-      geometry_filter: '',
-    };
-  } else if (kind === '3d_geometry') {
-    base.hyperparams = {
-      format_mode: 'Point Cloud Surface Mask',
+      format_mode: 'Warped-IFW',
+      data_dir: 'data/warped-ifw',
     };
   }
 
   return {
     category: 'input' as const,
     label,
-    implemented: kind !== 'time_series' && kind !== '3d_geometry',
+    implemented: kind !== 'time_series',
     defaultData: base,
   };
 });
@@ -350,18 +322,27 @@ const regressorModels: RegressorModel[] = [
   'Polynomial',
   'NeuralOperator',
   'PINN',
-  'GraphFlowForecaster',
+  'FiniteGraphV4',
 ];
 
-const _regressorStubs = new Set<RegressorModel>(['LSTM', 'CNN', 'Polynomial', 'NeuralOperator', 'PINN']);
+const _regressorStubs = new Set<RegressorModel>([
+  'LSTM', 'CNN', 'Polynomial', 'NeuralOperator', 'PINN',
+]);
 const _hpTunerStubs = new Set<HPTunerMethod>(['GridSearch', 'OptimiserBased']);
+
+const _regressorLabel = (model: RegressorModel): string => {
+  if (model === 'NeuralOperator') return 'Neural Operator';
+  if (model === 'PINN') return 'Physics Informed';
+  if (model === 'FiniteGraphV4') return 'Finite Graph v4';
+  return model;
+};
 
 const regressorItems: PaletteItem[] = regressorModels.map((model) => ({
   category: 'regressor' as const,
-  label: model === 'NeuralOperator' ? 'Neural Operator' : model === 'PINN' ? 'Physics Informed' : model === 'GraphFlowForecaster' ? 'Graph Flow Forecaster' : model,
+  label: _regressorLabel(model),
   implemented: !_regressorStubs.has(model),
   defaultData: {
-    label: model === 'NeuralOperator' ? 'Neural Operator' : model === 'PINN' ? 'Physics Informed' : model === 'GraphFlowForecaster' ? 'Graph Flow Forecaster' : model,
+    label: _regressorLabel(model),
     category: 'regressor' as const,
     model,
     hyperparams: { ...regressorDefaults[model] },
@@ -405,15 +386,8 @@ const featureEngineeringMethods: FeatureEngineeringMethod[] = [
   'GeometrySampler',
   'Scaler',
   'Autoencoder',
-  'SpatialGraphBuilder',
-  'SurfaceDistanceFeature',
-  'TemporalStackFlatten',
-  'PointFeatureFusion',
   'DatasetSplit',
   'FeatureNormalizer',
-  'SpectralDecomposer',
-  'HierarchicalGraphBuilder',
-  'TemporalXLSTMEncoder',
 ];
 
 const featureEngineeringItems: PaletteItem[] = featureEngineeringMethods.map((method) => {
@@ -422,15 +396,8 @@ const featureEngineeringItems: PaletteItem[] = featureEngineeringMethods.map((me
     GeometrySampler: 'Geometry Sampler',
     Scaler: 'Scaler',
     Autoencoder: 'Autoencoder',
-    SpatialGraphBuilder: 'Spatial Graph Builder',
-    SurfaceDistanceFeature: 'Surface Distance Feature',
-    TemporalStackFlatten: 'Temporal Stack Flatten',
-    PointFeatureFusion: 'Point Feature Fusion',
     DatasetSplit: 'Dataset Split',
     FeatureNormalizer: 'Feature Normalizer',
-    SpectralDecomposer: 'Spectral Decomposer',
-    HierarchicalGraphBuilder: 'Hierarchical Graph Builder',
-    TemporalXLSTMEncoder: 'Temporal xLSTM Encoder',
   };
   return {
     category: 'feature_engineering' as const,
@@ -480,11 +447,11 @@ const validatorItems: PaletteItem[] = [
   },
   {
     category: 'postprocessing',
-    label: 'Flow Forecast Validator',
+    label: 'Flow Forecast v4 Validator',
     defaultData: {
-      label: 'Flow Forecast Validator',
+      label: 'Flow Forecast v4 Validator',
       category: 'validator',
-      validatorKind: 'flow_forecast_validator',
+      validatorKind: 'flow_forecast_v4_validator',
       plotsPerRow: 4,
       hyperparams: {},
     } as unknown as import('./types').SurroNodeData,
@@ -501,18 +468,6 @@ const inferenceItems: PaletteItem[] = [
       category: 'inference',
       modelSource: '',
       batchSize: 1,
-    },
-  },
-  {
-    category: 'inference',
-    label: 'Flow Model Inference',
-    defaultData: {
-      label: 'Flow Model Inference',
-      category: 'inference',
-      modelSource: '',
-      batchSize: 1,
-      inferenceKind: 'flow_model_inference',
-      hyperparams: {},
     },
   },
 ];
@@ -566,32 +521,12 @@ const rblItems: PaletteItem[] = [
 const postprocessingItems: PaletteItem[] = [
   {
     category: 'postprocessing' as const,
-    label: 'Field Slice Plot',
+    label: 'Field Slice Video',
     defaultData: {
-      label: 'Field Slice Plot',
+      label: 'Field Slice Video',
       category: 'postprocessing' as const,
-      postprocessingKind: 'field_slice_plot' as const,
-      hyperparams: { ...postprocessingDefaults.field_slice_plot },
-    },
-  },
-  {
-    category: 'postprocessing' as const,
-    label: 'Flow Metrics Summary',
-    defaultData: {
-      label: 'Flow Metrics Summary',
-      category: 'postprocessing' as const,
-      postprocessingKind: 'flow_metrics_summary' as const,
-      hyperparams: { ...postprocessingDefaults.flow_metrics_summary },
-    },
-  },
-  {
-    category: 'postprocessing' as const,
-    label: 'Prediction Comparison Report',
-    defaultData: {
-      label: 'Prediction Comparison Report',
-      category: 'postprocessing' as const,
-      postprocessingKind: 'prediction_comparison_report' as const,
-      hyperparams: { ...postprocessingDefaults.prediction_comparison_report },
+      postprocessingKind: 'field_slice_video' as const,
+      hyperparams: { ...postprocessingDefaults.field_slice_video },
     },
   },
 ];
@@ -609,26 +544,6 @@ const codeExporterItems: PaletteItem[] = [
   },
 ];
 
-const gramExporterItems: PaletteItem[] = [
-  {
-    category: 'code_exporter' as const,
-    label: 'Model Exporter',
-    defaultData: {
-      label: 'Model Exporter',
-      category: 'gram_exporter' as const,
-      hyperparams: {
-        gram_repo_dir: './gram_repo',
-        model_name: 'surromod_gff',
-        team_name: 'SurroMod Team',
-        create_pr: false,
-        auto_push: false,
-        github_token: '',
-      },
-      exportStatus: 'idle',
-    },
-  },
-];
-
 export const paletteItems: PaletteItem[] = [
   ...inputItems,
   ...featureEngineeringItems,
@@ -640,7 +555,6 @@ export const paletteItems: PaletteItem[] = [
   ...inferenceItems,
   ...postprocessingItems,
   ...codeExporterItems,
-  ...gramExporterItems,
 ];
 
 // ─── ID generators ──────────────────────────────────────────────────────────
@@ -669,5 +583,4 @@ export const categoryColor: Record<string, string> = {
   rbl_aggregator: '#ef4444',
   postprocessing: '#38bdf8',
   code_exporter: '#34d399',
-  gram_exporter: '#34d399',
 };

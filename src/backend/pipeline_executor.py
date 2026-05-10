@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 import os
 import random
+import shutil
 import time
 from collections import defaultdict, deque
 from typing import Any
@@ -289,22 +290,9 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
         if input_kind == "scalar":
             from src.backend.data_digester.scalar_data_digester import ScalarDataDigester
             return ScalarDataDigester(node_data)
-        if input_kind == "2d_field":
-            from src.backend.data_digester.two_d_data_digester import TwoDFieldDigester
-            return TwoDFieldDigester(node_data)
-        if input_kind == "2d_geometry":
-            from src.backend.data_digester.geometry_2d_digester import Geometry2DDigester
-            return Geometry2DDigester(node_data)
         if input_kind == "3d_field":
-            format_mode = node_data.get("hyperparams", {}).get("format_mode", "")
-            if format_mode == "Temporal Point Cloud Field":
-                from src.backend.data_digester.temporal_point_cloud_field_digester import TemporalPointCloudFieldDigester
-                return TemporalPointCloudFieldDigester(node_data)
             from src.backend.data_digester.three_d_data_digester import ThreeDFieldDigester
             return ThreeDFieldDigester(node_data)
-        if input_kind == "3d_geometry":
-            from src.backend.data_digester.geometry_3d_digester import Geometry3DDigester
-            return Geometry3DDigester(node_data)
         raise ValueError(f"Unsupported input kind: {input_kind}")
 
     if category == "feature_engineering":
@@ -331,22 +319,6 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
             from src.backend.feature_engineering.train_test_splitter import TrainTestSplitter
             return TrainTestSplitter(hp, seed=seed)
 
-        if method == "SpatialGraphBuilder":
-            from src.backend.feature_engineering.spatial_graph_builder import SpatialGraphBuilder
-            return SpatialGraphBuilder(hp, seed=seed)
-
-        if method == "SurfaceDistanceFeature":
-            from src.backend.feature_engineering.surface_distance_feature import SurfaceDistanceFeature
-            return SurfaceDistanceFeature(hp, seed=seed)
-
-        if method == "TemporalStackFlatten":
-            from src.backend.feature_engineering.temporal_stack_flatten import TemporalStackFlatten
-            return TemporalStackFlatten(hp, seed=seed)
-
-        if method == "PointFeatureFusion":
-            from src.backend.feature_engineering.point_feature_fusion import PointFeatureFusion
-            return PointFeatureFusion(hp, seed=seed)
-
         if method == "DatasetSplit":
             from src.backend.feature_engineering.dataset_split import DatasetSplit
             return DatasetSplit(hp, seed=seed)
@@ -355,25 +327,13 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
             from src.backend.feature_engineering.feature_normalizer import FeatureNormalizer
             return FeatureNormalizer(hp, seed=seed)
 
-        if method == "SpectralDecomposer":
-            from src.backend.feature_engineering.spectral_decomposer import SpectralDecomposer
-            return SpectralDecomposer(hp, seed=seed)
-
-        if method == "HierarchicalGraphBuilder":
-            from src.backend.feature_engineering.hierarchical_graph_builder import HierarchicalGraphBuilder
-            return HierarchicalGraphBuilder(hp, seed=seed)
-
-        if method == "TemporalXLSTMEncoder":
-            from src.backend.feature_engineering.temporal_xlstm_encoder import TemporalXLSTMEncoder
-            return TemporalXLSTMEncoder(hp, seed=seed)
-
         raise ValueError(f"Unsupported FE method: {method}")
 
     if category == "regressor":
         model = node_data.get("model", "")
-        if model == "GraphFlowForecaster":
-            from src.backend.predictors.regressors.graph_flow_forecaster import GraphFlowForecaster
-            return GraphFlowForecaster(node_data.get("hyperparams", {}), seed=seed)
+        if model == "FiniteGraphV4":
+            from src.backend.predictors.regressors.finite_graph_v4 import FiniteGraphV4
+            return FiniteGraphV4(node_data.get("hyperparams", {}), seed=seed)
         from src.backend.predictors.model_base import ModelBase
         # Ensure all regressor subclasses are registered
         import src.backend.predictors.regressors.mlp  # noqa: F401
@@ -395,36 +355,22 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
         if kind == "regressor_validator":
             from src.backend.analyzers.regressor_validator import RegressorValidator
             return RegressorValidator(node_data)
-        if kind == "flow_forecast_validator":
-            from src.backend.postprocessing.flow_forecast_validator import FlowForecastValidator
-            return FlowForecastValidator(node_data.get("hyperparams", {}))
+        if kind == "flow_forecast_v4_validator":
+            from src.backend.analyzers.flow_forecast_v4_validator import FlowForecastV4Validator
+            return FlowForecastV4Validator(node_data.get("hyperparams", {}))
         raise ValueError(f"Unsupported validator kind: {kind}")
 
     if category == "inference":
-        inf_kind = node_data.get("inferenceKind", "")
-        if inf_kind == "flow_model_inference":
-            from src.backend.inference.flow_model_inference import FlowModelInference
-            return FlowModelInference(node_data.get("hyperparams", {}))
         from src.backend.inference.model_inference import Inference
         return Inference(batch_size=int(node_data.get("batchSize", 1)))
 
     if category == "postprocessing":
         pp_kind = node_data.get("postprocessingKind", "")
         hp = node_data.get("hyperparams", {})
-        if pp_kind == "field_slice_plot":
-            from src.backend.postprocessing.field_slice_plot import FieldSlicePlot
-            return FieldSlicePlot(hp)
-        if pp_kind == "flow_metrics_summary":
-            from src.backend.postprocessing.flow_metrics_summary import FlowMetricsSummary
-            return FlowMetricsSummary(hp)
-        if pp_kind == "prediction_comparison_report":
-            from src.backend.postprocessing.prediction_comparison_report import PredictionComparisonReport
-            return PredictionComparisonReport(hp)
+        if pp_kind == "field_slice_video":
+            from src.backend.postprocessing.field_slice_video import FieldSliceVideo
+            return FieldSliceVideo(hp)
         raise ValueError(f"Unsupported postprocessing kind: {pp_kind}")
-
-    if category == "gram_exporter":
-        from src.backend.inference.gram_exporter import GRAMExporter
-        return GRAMExporter(node_data.get("hyperparams", {}))
 
     raise ValueError(f"Unsupported node category: {category}")
 
@@ -515,12 +461,12 @@ def run_pipeline(
     trainer = BranchTrainer(nodes, edges, node_map, outputs, executors)
     branches = trainer.detect_branches()
 
-    # Exclude GraphFlowForecaster branches — they bypass X/y-based branch
-    # training and are handled standalone via their own execute() method.
+    # Exclude branches whose final regressor consumes upstream dicts directly
+    # (e.g. FiniteGraphV4) — those bypass X/y branch training and are handled
+    # in the standalone-regressor block below.
     branches = [
         b for b in branches
-        if node_map[b.final_regressor].get("data", node_map[b.final_regressor])
-        .get("model") != "GraphFlowForecaster"
+        if not getattr(executors.get(b.final_regressor), "_train_via_execute", False)
     ]
 
     # Track which nodes are part of a branch (to avoid double-processing)
@@ -700,19 +646,20 @@ def run_pipeline(
                 }
                 merged_data = agg_out
 
-    # Handle any standalone regressors not in a branch (shouldn't happen
-    # normally, but defensive)
+    # Handle any standalone regressors not in a branch.
+    # Two paths:
+    #   - executors that expose `_train_via_execute = True` consume merged
+    #     upstream inputs directly via execute() (e.g. FiniteGraphV4, which
+    #     trains on chunks rather than X/y arrays).
+    #   - everything else falls back to the X/y build/compile/train path.
     for nid in order:
         nd = node_map[nid]
         data = nd.get("data", nd)
         if data.get("category") == "regressor" and nid not in branched_nodes:
-            model_name = data.get("model", "")
+            executor = executors.get(nid) or _build_executor(data, seed=seed)
 
-            if model_name == "GraphFlowForecaster":
-                # GraphFlowForecaster uses its own execute() interface
-                logger.info("Pipeline: training GraphFlowForecaster '%s' standalone.", nid)
-                executor = executors.get(nid) or _build_executor(data, seed=seed)
-
+            if getattr(executor, "_train_via_execute", False):
+                logger.info("Pipeline: training '%s' via execute() interface.", nid)
                 up_ids = upstream.get(nid, [])
                 upstream_dicts = [
                     outputs[uid]
@@ -730,7 +677,6 @@ def run_pipeline(
                 continue
 
             logger.warning("Regressor '%s' is not part of any branch — training standalone.", nid)
-            executor = executors.get(nid) or _build_executor(data, seed=seed)
 
             up_ids = upstream.get(nid, [])
             upstream_dicts = [
@@ -799,13 +745,13 @@ def run_pipeline(
 
         logger.info("Pipeline: executing node '%s' (%s)", nid, category)
 
-        validator_kind = data.get("validatorKind", "")
         up_ids = upstream.get(nid, [])
 
-        if validator_kind == "flow_forecast_validator":
-            # Flow validators receive merged upstream outputs directly
-            # (not model entries) — they work with predicted_velocity_out
-            # and velocity_out or with multi-sample metrics.
+        executor = _build_executor(data, seed=seed)
+
+        if getattr(executor, "_consumes_upstream_dict", False):
+            # Validators that consume merged upstream outputs directly
+            # (not model entries).
             upstream_dicts = [
                 outputs[uid]
                 for uid in up_ids
@@ -821,7 +767,6 @@ def run_pipeline(
                     f"Validator node '{nid}' has no upstream model outputs."
                 )
 
-        executor = _build_executor(data, seed=seed)
         out = executor.execute(merged_inputs)
         outputs[nid] = out
         results[nid] = out
@@ -850,35 +795,19 @@ def run_pipeline(
         outputs[nid] = out
         results[nid] = out
 
-    # ── Phase 6: Execute GRaM exporter nodes ─────────────────────────────
-    for nid in order:
-        nd = node_map[nid]
-        data = nd.get("data", nd)
-        category = data.get("category")
-
-        if category != "gram_exporter":
-            continue
-
-        logger.info("Pipeline: executing gram_exporter node '%s'", nid)
-
-        up_ids = upstream.get(nid, [])
-        upstream_dicts = [
-            outputs[uid]
-            for uid in up_ids
-            if uid in outputs and isinstance(outputs[uid], dict)
-        ]
-        merged_inputs = _merge_upstream_outputs(upstream_dicts)
-
-        executor = _build_executor(data, seed=seed)
-        try:
-            out = executor.execute(merged_inputs)
-        except Exception as exc:
-            logger.error("GRAMExporter node '%s' failed: %s", nid, exc, exc_info=True)
-            out = {"gram_export_status": "error", "gram_export_error": str(exc)}
-        outputs[nid] = out
-        results[nid] = out
-
     elapsed = round(time.perf_counter() - t0, 3)
     logger.info("Pipeline: completed in %.3fs", elapsed)
+
+    # ── Cleanup temporary graph cache dirs written to proj_dir/tmp/ ──────
+    tmp_dirs: set[str] = set()
+    for out in outputs.values():
+        if not isinstance(out, dict):
+            continue
+        d = out.get("graph_cache_dir")
+        if d:
+            tmp_dirs.add(d)
+    for d in tmp_dirs:
+        shutil.rmtree(d, ignore_errors=True)
+        logger.info("Pipeline: removed temp cache dir %s", d)
 
     return {"node_results": results, "elapsed_s": elapsed}

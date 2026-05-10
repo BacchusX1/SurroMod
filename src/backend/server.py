@@ -135,6 +135,27 @@ _ensure_gui_file_logger()
 
 logger = logging.getLogger(__name__)
 
+# ── Pipeline job registry ────────────────────────────────────────────────
+# Long-running pipelines run in a background thread so the HTTP response
+# is returned immediately and the browser never times out.
+
+_pipeline_jobs_lock = threading.Lock()
+_pipeline_jobs: dict[str, dict] = {}
+# Each entry: {"status": "running"|"done"|"error", "result": ..., "error": ...}
+
+
+def _pipeline_job_run(job_id: str, nodes: list, edges: list, seed: int | None) -> None:
+    """Background worker: run the pipeline and store the result."""
+    try:
+        result = run_pipeline(nodes, edges, seed=seed)
+        with _pipeline_jobs_lock:
+            _pipeline_jobs[job_id] = {"status": "done", "result": result}
+    except Exception as exc:
+        logger.error("Pipeline job %s error:\n%s", job_id, traceback.format_exc())
+        with _pipeline_jobs_lock:
+            _pipeline_jobs[job_id] = {"status": "error", "error": str(exc)}
+
+
 # ── Agent-based tuning cancellation registry ─────────────────────────────
 
 _hp_tuning_stop_lock = threading.Lock()
@@ -209,19 +230,57 @@ def health() -> dict[str, str]:
 
 @app.post("/api/pipeline/run")
 def pipeline_run(req: PipelineRequest) -> dict[str, Any]:
-    """Execute a pipeline graph and return per-node results."""
-    try:
-        result = run_pipeline(req.nodes, req.edges, seed=req.seed)
-        # Cache per-node results so gram_exporter re-export can access the
-        # trained model_artifact without re-running the whole pipeline.
-        app.state.last_run_results = result.get("node_results", {})
-        return {"ok": True, **result}
-    except Exception as exc:
-        logger.error("Pipeline error:\n%s", traceback.format_exc())
-        return JSONResponse(
-            status_code=500,
-            content={"ok": False, "error": str(exc)},
-        )
+    """
+    Start a pipeline execution in a background thread and return immediately.
+
+    Returns ``{"ok": True, "job_id": "<id>"}`` — poll
+    ``GET /api/pipeline/poll/{job_id}`` for the result.
+    """
+    job_id = uuid.uuid4().hex
+    with _pipeline_jobs_lock:
+        _pipeline_jobs[job_id] = {"status": "running"}
+
+    t = threading.Thread(
+        target=_pipeline_job_run,
+        args=(job_id, req.nodes, req.edges, req.seed),
+        daemon=True,
+    )
+    t.start()
+    logger.info("Pipeline job %s started (background thread)", job_id)
+    return {"ok": True, "job_id": job_id}
+
+
+@app.get("/api/pipeline/poll/{job_id}")
+def pipeline_poll(job_id: str) -> dict[str, Any]:
+    """
+    Poll a running pipeline job.
+
+    Returns one of:
+      ``{"status": "running"}``
+      ``{"status": "done",  "node_results": {...}, ...}``
+      ``{"status": "error", "error": "..."}``
+    """
+    with _pipeline_jobs_lock:
+        job = _pipeline_jobs.get(job_id)
+
+    if job is None:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "Job not found"})
+
+    if job["status"] == "running":
+        return {"ok": True, "status": "running"}
+
+    if job["status"] == "error":
+        return {"ok": True, "status": "error", "error": job.get("error", "Unknown error")}
+
+    # done — attach result and cache model artifacts
+    result = job.get("result", {})
+    app.state.last_run_results = result.get("node_results", {})
+
+    # Clean up finished job to avoid unbounded memory growth
+    with _pipeline_jobs_lock:
+        _pipeline_jobs.pop(job_id, None)
+
+    return {"ok": True, "status": "done", **result}
 
 
 @app.post("/api/data/structure")
@@ -438,7 +497,17 @@ async def workflow_load(file: UploadFile = File(...)) -> dict[str, Any]:
         nodes = bundle.get("nodes", [])
         edges = bundle.get("edges", [])
         name = bundle.get("name", "Loaded Workflow")
-        data_files: dict[str, bytes] = bundle.get("data_files", {})
+        data_files_raw = bundle.get("data_files", {})
+        # Tolerate legacy/malformed bundles where data_files was stored as
+        # a list (e.g. early v6 saves).  Coerce to dict or empty.
+        if isinstance(data_files_raw, dict):
+            data_files: dict[str, bytes] = data_files_raw
+        elif isinstance(data_files_raw, list) and all(
+            isinstance(it, tuple) and len(it) == 2 for it in data_files_raw
+        ):
+            data_files = dict(data_files_raw)
+        else:
+            data_files = {}
 
         # Restore data files to uploads/
         for file_id, content in data_files.items():
@@ -689,66 +758,6 @@ def pipeline_export(req: PipelineExportRequest) -> dict[str, Any]:
             status_code=500,
             content={"ok": False, "error": str(exc)},
         )
-
-
-class GRAMExportRequest(BaseModel):
-    nodes: list[dict[str, Any]]
-    edges: list[dict[str, Any]]
-    exporter_node_id: str
-
-
-@app.post("/api/pipeline/gram-export")
-def pipeline_gram_export(req: GRAMExportRequest) -> dict[str, Any]:
-    """
-    Trigger a GRaM submission export for the given gram_exporter node.
-    Loads the last pipeline result for that node from the in-memory run cache
-    (populated by /api/pipeline/run) and re-executes only the export step.
-    """
-    try:
-        # Find the exporter node data
-        exporter_nd = next(
-            (n for n in req.nodes if n["id"] == req.exporter_node_id), None
-        )
-        if exporter_nd is None:
-            return JSONResponse(status_code=400, content={"ok": False, "error": "Node not found"})
-
-        nd_data = exporter_nd.get("data", exporter_nd)
-
-        # Collect upstream results from the last pipeline run cache
-        last_run: dict = app.state.__dict__.get("last_run_results", {})
-        upstream_inputs: dict[str, Any] = {}
-
-        node_map = {n["id"]: n for n in req.nodes}
-        for e in req.edges:
-            if e["target"] == req.exporter_node_id:
-                src_result = last_run.get(e["source"], {})
-                upstream_inputs.update(src_result)
-
-        if not upstream_inputs.get("model_artifact"):
-            return JSONResponse(
-                status_code=400,
-                content={
-                    "ok": False,
-                    "error": (
-                        "No trained model found. Run the full pipeline first, "
-                        "then use Export to GRaM."
-                    ),
-                },
-            )
-
-        from src.backend.inference.gram_exporter import GRAMExporter
-        exporter = GRAMExporter(nd_data.get("hyperparams", {}))
-        result = exporter.execute(upstream_inputs)
-
-        return {
-            "ok": True,
-            "export_dir": result.get("gram_export_dir"),
-            "pr_url": result.get("gram_pr_url"),
-        }
-
-    except Exception as exc:
-        logger.error("GRaM export error:\n%s", traceback.format_exc())
-        return JSONResponse(status_code=500, content={"ok": False, "error": str(exc)})
 
 
 if __name__ == "__main__":

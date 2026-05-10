@@ -63,26 +63,3 @@ def validate_idcs_airfoil(idcs: np.ndarray, num_points: int) -> None:
             )
 
 
-def validate_temporal_point_cloud_sample(data: dict) -> None:
-    """
-    Full validation of a Temporal Point Cloud Field sample dict.
-
-    Expected keys: ``pos``, ``velocity_in``, ``velocity_out``, optionally ``t``.
-    """
-    if "pos" not in data:
-        raise ValueError("Sample is missing required key 'pos'")
-    pos = np.asarray(data["pos"])
-    validate_pos(pos)
-
-    for key in ("velocity_in", "velocity_out"):
-        if key not in data:
-            raise ValueError(f"Sample is missing required key '{key}'")
-        vel = np.asarray(data[key])
-        validate_velocity(vel, name=key)
-        validate_velocity_pos_consistency(vel, pos, name=key)
-
-    if "t" in data:
-        t = np.asarray(data["t"])
-        if t.ndim != 1:
-            raise ValueError(f"t must be 1-D, got ndim={t.ndim}")
-

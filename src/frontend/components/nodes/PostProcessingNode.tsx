@@ -3,9 +3,7 @@ import type { PostprocessingNodeData } from '../../types';
 import { categoryColor } from '../../utils';
 
 const kindLabels: Record<string, string> = {
-  field_slice_plot: 'Field Slice Plot',
-  flow_metrics_summary: 'Flow Metrics Summary',
-  prediction_comparison_report: 'Comparison Report',
+  field_slice_video: 'Field Slice Video',
 };
 
 export default function PostProcessingNode({ data, selected }: NodeProps) {
