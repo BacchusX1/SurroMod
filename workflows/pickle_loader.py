@@ -1,12 +1,21 @@
-# code to load the pkl file in debugging to see all its content
-# implement arg parser to specify the file path from command line, and if the data should be printed to csv
-import pickle
+"""Inspect a workflow ``.pkl``: print it and optionally export it.
+
+Usage::
+
+    python workflows/pickle_loader.py workflows/Finite-Graph-v4.pkl [--export]
+
+``--export`` writes an ``.xlsx`` (nodes + edges sheets) next to a workflow
+file, or a ``.csv`` for any other pickled object.
+"""
 import argparse
+import pickle
+
 
 def main():
-    parser = argparse.ArgumentParser(description="Load a pickle file and optionally save its content to CSV.")
-    parser.add_argument("--file_path", help="Path to the pickle file to load.", type=str, default="3D-Field-Prediction_3535b822.pkl", required=False)
-    parser.add_argument("--to-csv", action="store_true", help="Save the content to a CSV file.", default=True, required=False)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("file_path", help="Path to the pickle file to load.")
+    parser.add_argument("--export", dest="to_csv", action="store_true",
+                        help="Export to .xlsx (workflows) or .csv (other objects).")
     args = parser.parse_args()
 
     # Load the pickle file

@@ -104,7 +104,6 @@ class PCATransformer:
         inspect them.
         """
         X: np.ndarray = inputs["X"]
-        y = inputs.get("y")
 
         X_pca = self.fit_transform(X)
 

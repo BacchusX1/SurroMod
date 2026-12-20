@@ -552,19 +552,6 @@ def _validate_and_cast(
 
 # ── Metric extraction ────────────────────────────────────────────────────────
 
-def _extract_metric(
-    pipeline_result: dict[str, Any],
-    scoring_metric: str,
-) -> float | None:
-    """
-    Scan all node results from a pipeline run and return the requested metric.
-
-    Preference order: validator nodes > rbl_aggregator > regressor.
-    """
-    full = _extract_metrics_full(pipeline_result, scoring_metric)
-    return full.get("train")
-
-
 def _extract_metrics_full(
     pipeline_result: dict[str, Any],
     scoring_metric: str,

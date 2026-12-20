@@ -2,21 +2,18 @@
 HDF5 Loader Utility
 ===================
 Shared helper for opening, inspecting and reading HDF5 files.
-Used by all HDF5-backed data digesters (2D field, scalar, geometry).
+Used by the scalar data digester and the /api/data/structure endpoint.
 """
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
-
-if TYPE_CHECKING:
-    import h5py as _h5py
 
 # h5py is an optional dependency — imported lazily so the rest of the
 # codebase works even when only CSV pipelines are used.
@@ -138,24 +135,6 @@ class H5Loader:
 
         return result
 
-    def list_datasets(self, group: str = "/") -> list[str]:
-        """Return dataset names within *group*."""
-        grp = self.file[group]
-        if not isinstance(grp, h5py.Group):
-            raise ValueError(f"'{group}' is not a group")
-        return [k for k in grp if isinstance(grp[k], h5py.Dataset)]
-
-    def list_groups(self) -> list[str]:
-        """Return all group paths in the file."""
-        groups: list[str] = ["/"]
-
-        def _visitor(name: str, obj: Any) -> None:
-            if isinstance(obj, h5py.Group):
-                groups.append("/" + name)
-
-        self.file.visititems(_visitor)
-        return groups
-
     # ── reading ──────────────────────────────────────────────────────────
 
     def read_dataset(self, path: str) -> np.ndarray:
@@ -169,34 +148,6 @@ class H5Loader:
             raise ValueError(f"'{path}' is not a dataset")
         return ds[()]
 
-    def read_datasets(self, paths: list[str]) -> dict[str, np.ndarray]:
-        """
-        Read multiple datasets at once.
-
-        Parameters
-        ----------
-        paths : list of full dataset paths.
-
-        Returns
-        -------
-        dict mapping each path to its NumPy array.
-        """
-        return {p: self.read_dataset(p) for p in paths}
-
-    def dataset_shape(self, path: str) -> tuple[int, ...]:
-        """Return the shape of a dataset without reading its data."""
-        ds = self.file[path]
-        if not isinstance(ds, h5py.Dataset):
-            raise ValueError(f"'{path}' is not a dataset")
-        return ds.shape
-
-    def dataset_dtype(self, path: str) -> np.dtype:
-        """Return the dtype of a dataset without reading its data."""
-        ds = self.file[path]
-        if not isinstance(ds, h5py.Dataset):
-            raise ValueError(f"'{path}' is not a dataset")
-        return ds.dtype
-
     # ── static convenience ───────────────────────────────────────────────
 
     @staticmethod
@@ -206,11 +157,3 @@ class H5Loader:
         """
         with H5Loader(path) as h5:
             return h5.structure()
-
-    @staticmethod
-    def read_one(path: str | Path, dataset: str) -> np.ndarray:
-        """
-        One-shot: open a file, read one dataset, close.
-        """
-        with H5Loader(path) as h5:
-            return h5.read_dataset(dataset)

@@ -134,7 +134,6 @@ class KRRRegressor(ModelBase):
     model_name = "KRR"
     model_category = "regressor"
     model_type = "KRR"
-    is_differentiable = True
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)

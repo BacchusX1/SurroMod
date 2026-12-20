@@ -33,10 +33,9 @@ from __future__ import annotations
 import logging
 import os
 import random
-import shutil
 import time
 from collections import defaultdict, deque
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
@@ -107,31 +106,8 @@ def _topological_sort(
 # ── Edge handle resolution ───────────────────────────────────────────────────
 
 def _resolve_target_handle(edge: dict[str, Any]) -> str:
-    """Return the target handle for an edge, with edge-ID fallback for legacy data."""
-    th = edge.get("targetHandle") or edge.get("target_handle") or ""
-    if th:
-        return th
-    # Fallback: parse from React Flow edge ID (e.g.
-    # "xy-edge__srcId-tgtIdrepresentations")
-    # Fallback: parse from React Flow edge ID (legacy data)
-    eid = edge.get("id", "")
-    tid = edge.get("target", "")
-    if tid and tid in eid:
-        suffix = eid.split(tid)[-1]
-        if suffix in ("representations",):
-            logger.warning(
-                "Edge '%s' has no explicit targetHandle — resolved to '%s' "
-                "via edge-ID parsing (legacy fallback).",
-                eid, suffix,
-            )
-            return suffix
-    logger.warning(
-        "Edge '%s' (source=%s → target=%s) has no targetHandle — "
-        "falling back to 'default'. If this is an RBL representations "
-        "edge, it will be misrouted.",
-        eid, edge.get("source", "?"), tid,
-    )
-    return "default"
+    """Return the edge's target handle id (``"default"`` when unset)."""
+    return edge.get("targetHandle") or "default"
 
 
 # ── Smart upstream merging ───────────────────────────────────────────────────
@@ -158,8 +134,6 @@ def _merge_upstream_outputs(
     merged: dict[str, Any] = {}
     x_arrays: list[np.ndarray] = []
     feature_name_lists: list[list[str]] = []
-    fe_pipeline_combined: list[Any] = []
-    graph_cache_combined: dict[str, Any] = {}
 
     for up in upstream_dicts:
         for key, value in up.items():
@@ -167,20 +141,8 @@ def _merge_upstream_outputs(
                 x_arrays.append(value)
             elif key == "feature_names" and isinstance(value, list):
                 feature_name_lists.append(value)
-            elif key == "fe_pipeline" and isinstance(value, list):
-                for step in value:
-                    if step not in fe_pipeline_combined:
-                        fe_pipeline_combined.append(step)
-            elif key == "graph_cache" and isinstance(value, dict):
-                graph_cache_combined.update(value)
             else:
                 merged[key] = value
-
-    # ── fe_pipeline & graph_cache merging ────────────────────────────────
-    if fe_pipeline_combined:
-        merged["fe_pipeline"] = fe_pipeline_combined
-    if graph_cache_combined:
-        merged["graph_cache"] = graph_cache_combined
 
     # ── X concatenation ──────────────────────────────────────────────────
     if len(x_arrays) > 1:
@@ -222,7 +184,7 @@ _MODEL_CONTEXT_KEYS = (
 ``y_pred`` is used by RBL-Aggregator outputs: the full-chain prediction
 cannot be reproduced by a single model.predict() call, so the
 pre-computed predictions are forwarded to validators directly.
-``X_holdout`` / ``y_holdout`` carry the holdout set from TrainTestSplitter.
+``X_holdout`` / ``y_holdout`` carry the holdout set from DatasetSplit.
 ``y_pred_holdout`` carries pre-computed holdout predictions (e.g. RBL)."""
 
 
@@ -281,6 +243,45 @@ def _collect_model_entries(
     return {}, models_list
 
 
+def _data_summary(out: Any) -> dict[str, Any]:
+    """Compact, JSON-safe description of a data/FE node's output for the UI."""
+    summary: dict[str, Any] = {"status": "ok"}
+    if not isinstance(out, dict):
+        return summary
+    X = out.get("X")
+    if isinstance(X, np.ndarray):
+        summary["n_samples"] = int(X.shape[0])
+        summary["n_features"] = int(X.shape[1]) if X.ndim > 1 else 1
+    X_ho = out.get("X_holdout")
+    if isinstance(X_ho, np.ndarray):
+        summary["n_holdout"] = int(X_ho.shape[0])
+    if out.get("chunks") is not None:
+        summary["n_chunks"] = len(out["chunks"])
+    for key in ("train_chunks", "val_chunks", "test_chunks"):
+        if out.get(key) is not None:
+            summary[f"n_{key}"] = len(out[key])
+    return summary
+
+
+def _json_safe(obj: Any) -> Any:
+    """Recursively drop values the frontend cannot receive as JSON."""
+    if isinstance(obj, dict):
+        cleaned = {str(k): _json_safe(v) for k, v in obj.items()}
+        return {k: v for k, v in cleaned.items() if v is not _DROP}
+    if isinstance(obj, (list, tuple)):
+        return [x for x in (_json_safe(v) for v in obj) if x is not _DROP]
+    if obj is None or isinstance(obj, (str, bool, int)):
+        return obj
+    if isinstance(obj, float):
+        return obj if np.isfinite(obj) else None
+    if isinstance(obj, np.generic):
+        return _json_safe(obj.item())
+    return _DROP
+
+
+_DROP = object()
+
+
 def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
     """Instantiate the correct backend handler for a node."""
     category = node_data.get("category")
@@ -296,7 +297,7 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
         raise ValueError(f"Unsupported input kind: {input_kind}")
 
     if category == "feature_engineering":
-        method = node_data.get("method") or node_data.get("feMethod")
+        method = node_data.get("method")
         hp = node_data.get("hyperparams", {})
 
         if method == "Scaler":
@@ -311,21 +312,9 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
             from src.backend.feature_engineering.autoencoder import Autoencoder
             return Autoencoder(hp, seed=seed)
 
-        if method == "GeometrySampler":
-            from src.backend.feature_engineering.geometry_sampler import GeometrySampler
-            return GeometrySampler(hp, seed=seed)
-
-        if method == "TrainTestSplit":
-            from src.backend.feature_engineering.train_test_splitter import TrainTestSplitter
-            return TrainTestSplitter(hp, seed=seed)
-
         if method == "DatasetSplit":
             from src.backend.feature_engineering.dataset_split import DatasetSplit
             return DatasetSplit(hp, seed=seed)
-
-        if method == "FeatureNormalizer":
-            from src.backend.feature_engineering.feature_normalizer import FeatureNormalizer
-            return FeatureNormalizer(hp, seed=seed)
 
         raise ValueError(f"Unsupported FE method: {method}")
 
@@ -360,10 +349,6 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
             return FlowForecastV4Validator(node_data.get("hyperparams", {}))
         raise ValueError(f"Unsupported validator kind: {kind}")
 
-    if category == "inference":
-        from src.backend.inference.model_inference import Inference
-        return Inference(batch_size=int(node_data.get("batchSize", 1)))
-
     if category == "postprocessing":
         pp_kind = node_data.get("postprocessingKind", "")
         hp = node_data.get("hyperparams", {})
@@ -375,32 +360,45 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
     raise ValueError(f"Unsupported node category: {category}")
 
 
+class PipelineCancelled(Exception):
+    """Raised between nodes when the caller requested cancellation."""
+
+
 def run_pipeline(
     nodes: list[dict[str, Any]], edges: list[dict[str, Any]],
     seed: int | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """
     Execute a full pipeline.
 
-    The pipeline runs in three phases:
+    The pipeline runs in four phases:
 
-    1.  **Data & FE phase** — execute non-regressor nodes in topological
-        order (input digesters, feature engineering).
-    2.  **Branch training phase** — detect regressor branches and train
-        them using the :class:`BranchTrainer` (end-to-end for pure
-        differentiable chains, alternating residual for mixed chains).
-    3.  **Validator phase** — execute validator nodes with trained models.
+    1.  **Data & FE phase** — execute input digesters and feature
+        engineering nodes in topological order.
+    2.  **Training phase** — detect regressor branches and train them with
+        the :class:`BranchTrainer` (end-to-end for pure differentiable
+        chains, alternating residual for mixed chains). Regressors marked
+        ``_train_via_execute`` (Finite Graph v4) train via ``execute()``.
+    3.  **Validator phase** — evaluate the trained models.
+    4.  **Postprocessing phase** — render reports (e.g. slice videos).
 
     Parameters
     ----------
     nodes : list of serialised node dicts (from the frontend store).
     edges : list of edge dicts with ``source`` and ``target`` keys.
     seed  : optional global random seed for reproducibility.
+    should_stop : optional callback polled before every node; when it
+        returns True the run aborts with :class:`PipelineCancelled`.
 
     Returns
     -------
     dict mapping node IDs to their execution results.
     """
+    def checkpoint() -> None:
+        if should_stop is not None and should_stop():
+            raise PipelineCancelled("Pipeline run cancelled by user.")
+
     t0 = time.perf_counter()
     logger.info("Pipeline: starting execution (%d nodes, %d edges)", len(nodes), len(edges))
 
@@ -422,12 +420,15 @@ def run_pipeline(
 
     # ── Phase 1: Execute non-regressor, non-validator nodes ──────────────
     for nid in order:
+        checkpoint()
         nd = node_map[nid]
         data = nd.get("data", nd)
         category = data.get("category")
 
-        if category in ("regressor", "validator", "rbl", "rbl_aggregator", "hp_tuner", "inference", "postprocessing"):
-            continue  # handled in later phases or externally (hp_tuner)
+        if category in ("regressor", "validator", "rbl", "rbl_aggregator", "postprocessing"):
+            continue  # handled in later phases
+        if category in ("hp_tuner", "code_exporter"):
+            continue  # driven by their own endpoints, not by a pipeline run
 
         logger.info("Pipeline: executing node '%s' (%s)", nid, category)
 
@@ -442,12 +443,13 @@ def run_pipeline(
         executor = _build_executor(data, seed=seed)
         out = executor.execute(merged_inputs)
         outputs[nid] = out
-        results[nid] = {"status": "ok"}
+        results[nid] = _data_summary(out)
 
     # ── Phase 2: Build regressor executors and detect branches ───────────
     from src.backend.branch_trainer import BranchTrainer
 
     for nid in order:
+        checkpoint()
         nd = node_map[nid]
         data = nd.get("data", nd)
         cat = data.get("category")
@@ -476,6 +478,7 @@ def run_pipeline(
 
     # Train each branch
     for branch in branches:
+        checkpoint()
         # Gather merged upstream data for the branch's data sources
         first_nid = branch.regressor_chain[0]
         up_ids = upstream.get(first_nid, [])
@@ -569,6 +572,7 @@ def run_pipeline(
                     results[nid] = {
                         "metrics": branch_result.get("metrics"),
                         "is_trained": True,
+                        "n_params": executor.parameter_count(),
                     }
                     # Refresh merged_data
                     merged_data = out
@@ -578,7 +582,6 @@ def run_pipeline(
                 rbl_executor = executors[nid]
 
                 # Gather representation inputs from top-handle upstream
-                rbl_up_ids = upstream.get(nid, [])
                 # Find which edges target the 'representations' handle
                 rep_arrays: list[np.ndarray] = []
                 rep_ho_arrays: list[np.ndarray] = []
@@ -653,6 +656,7 @@ def run_pipeline(
     #     trains on chunks rather than X/y arrays).
     #   - everything else falls back to the X/y build/compile/train path.
     for nid in order:
+        checkpoint()
         nd = node_map[nid]
         data = nd.get("data", nd)
         if data.get("category") == "regressor" and nid not in branched_nodes:
@@ -670,10 +674,7 @@ def run_pipeline(
 
                 out = executor.execute(merged_inputs)
                 outputs[nid] = out
-                results[nid] = {
-                    "metrics": out.get("metrics"),
-                    "is_trained": True,
-                }
+                results[nid] = executor.summarize(out)
                 continue
 
             logger.warning("Regressor '%s' is not part of any branch — training standalone.", nid)
@@ -708,34 +709,12 @@ def run_pipeline(
             results[nid] = {
                 "metrics": out.get("metrics"),
                 "is_trained": True,
+                "n_params": executor.parameter_count(),
             }
 
-    # ── Phase 3: Execute inference nodes ────────────────────────────────
+    # ── Phase 3: Execute validator nodes ─────────────────────────────────
     for nid in order:
-        nd = node_map[nid]
-        data = nd.get("data", nd)
-        category = data.get("category")
-
-        if category != "inference":
-            continue
-
-        logger.info("Pipeline: executing inference node '%s'", nid)
-
-        up_ids = upstream.get(nid, [])
-        upstream_dicts = [
-            outputs[uid]
-            for uid in up_ids
-            if uid in outputs and isinstance(outputs[uid], dict)
-        ]
-        merged_inputs = _merge_upstream_outputs(upstream_dicts)
-
-        executor = _build_executor(data, seed=seed)
-        out = executor.execute(merged_inputs)
-        outputs[nid] = out
-        results[nid] = {"status": "ok"}
-
-    # ── Phase 4: Execute validator nodes ─────────────────────────────────
-    for nid in order:
+        checkpoint()
         nd = node_map[nid]
         data = nd.get("data", nd)
         category = data.get("category")
@@ -769,10 +748,12 @@ def run_pipeline(
 
         out = executor.execute(merged_inputs)
         outputs[nid] = out
-        results[nid] = out
+        summarize = getattr(executor, "summarize", None)
+        results[nid] = summarize(out) if summarize else out
 
-    # ── Phase 5: Execute postprocessing nodes ────────────────────────────
+    # ── Phase 4: Execute postprocessing nodes ────────────────────────────
     for nid in order:
+        checkpoint()
         nd = node_map[nid]
         data = nd.get("data", nd)
         category = data.get("category")
@@ -798,16 +779,4 @@ def run_pipeline(
     elapsed = round(time.perf_counter() - t0, 3)
     logger.info("Pipeline: completed in %.3fs", elapsed)
 
-    # ── Cleanup temporary graph cache dirs written to proj_dir/tmp/ ──────
-    tmp_dirs: set[str] = set()
-    for out in outputs.values():
-        if not isinstance(out, dict):
-            continue
-        d = out.get("graph_cache_dir")
-        if d:
-            tmp_dirs.add(d)
-    for d in tmp_dirs:
-        shutil.rmtree(d, ignore_errors=True)
-        logger.info("Pipeline: removed temp cache dir %s", d)
-
-    return {"node_results": results, "elapsed_s": elapsed}
+    return {"node_results": _json_safe(results), "elapsed_s": elapsed}

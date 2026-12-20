@@ -192,9 +192,8 @@ class DatasetSplit:
     ) -> tuple[list[str], list[str], list[str]]:
         """Sim-level split, optionally stratified by geometry prefix.
 
-        Adapted from ``finite_graph.core.split_simulations`` but driven by the
-        chunks the digester actually produced (so it works with subsampled
-        runs, geometry filters, etc.).
+        Driven by the chunks the digester actually produced, so it works with
+        subsampled runs, geometry filters, etc.
         """
         import random
 

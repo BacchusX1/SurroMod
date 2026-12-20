@@ -1,8 +1,8 @@
-"""Shared core for GRaM challenge: data loading, features, BC, training loop.
+"""Finite Graph core: chunk discovery, feature building, BCs, training and evaluation.
 
-The Finite Graph models import from here so the only
-difference between them is the architecture itself. Feature engineering,
-residual bookkeeping, no-slip enforcement, splits and training are shared.
+The model module only defines the architecture; feature engineering, residual
+bookkeeping, no-slip enforcement, normalisation stats and the training loop
+live here. Simulation-level splitting is done by the Dataset Split node.
 
 Feature engineering contract (see build_features):
     Per point, we assemble:
@@ -29,20 +29,20 @@ from __future__ import annotations
 import os
 import re
 import time
-import json
 import math
 import hashlib
+import logging
 import random
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable
 
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from scipy.spatial import cKDTree
+
+logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -53,8 +53,8 @@ from scipy.spatial import cKDTree
 SURROMOD_ROOT = Path(__file__).resolve().parents[3]
 
 # Default data root. Each ThreeDFieldDigester node passes its own ``data_dir``
-# hyperparam down to ``list_chunks`` / ``chunks_for_sims`` so this constant is
-# only used when callers do not provide an explicit path.
+# hyperparam down to ``list_chunks`` so this constant is only used when callers
+# do not provide an explicit path.
 DATA_DIR = SURROMOD_ROOT / "data" / "warped-ifw"
 
 # Caches and checkpoints live under proj_dir/ at the repo root so they survive
@@ -63,23 +63,18 @@ CACHE_DIR = SURROMOD_ROOT / "proj_dir" / "finite_graph_cache"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 CKPT_DIR = SURROMOD_ROOT / "proj_dir" / "finite_graph_checkpoints"
 CKPT_DIR.mkdir(parents=True, exist_ok=True)
-GOLD_DIR = SURROMOD_ROOT / "data" / "warped-ifw-gold"
 
 FEATURE_VERSION = 4        # bump when build_features schema changes
 N_INPUT_CH = 26            # see module docstring
 N_OUTPUT_HEADS = 5         # 5 residual time steps
 N_OUTPUT_CH_PER_HEAD = 3   # velocity x/y/z
-N_OUTPUT_CH = N_OUTPUT_HEADS * N_OUTPUT_CH_PER_HEAD  # 15
 
 # Named channel offsets within the (N, N_INPUT_CH) feature matrix produced by
 # build_features. These are the handful of channels whose raw values downstream
 # code needs to recover (gating, graph construction). Update if the feature
 # layout changes in build_features.
-DELTA_CH_START = 0         # 4 deltas × 3 comps = 12 ch, indices 0..11
 V_T4_CH_START  = 12        # v_t4: 3 ch, indices 12..14
 WALL_DIST_CH   = 15
-SIGNED_WD_CH   = 16
-POS_N_CH_START = 17        # normalised pos: 3 ch, indices 17..19
 AIRFOIL_IND_CH = 20
 VORT_CH_START  = 21        # vorticity: 3 ch, indices 21..23
 Q_CRIT_CH      = 24
@@ -127,122 +122,6 @@ def list_chunks(data_dir: Path | str = DATA_DIR) -> list[ChunkRef]:
             path=p, geometry=geom, sim=f"{geom}_{sim}", chunk=int(chk),
         ))
     return chunks
-
-
-def list_simulations(data_dir: Path | str = DATA_DIR) -> list[str]:
-    """Return sorted unique simulation IDs (e.g. '1021_1')."""
-    return sorted({c.sim for c in list_chunks(data_dir)})
-
-
-def split_simulations(
-    n_train: int = 10,
-    n_val: int = 5,
-    n_test: int = 5,
-    seed: int = 0,
-    data_dir: Path | str = DATA_DIR,
-) -> tuple[list[str], list[str], list[str]]:
-    """Deterministic simulation-level split.
-
-    Stratified by geometry-prefix so train/val/test each see diverse airfoils
-    (the 2xxx geometries are sparse so stratification is best-effort).
-
-    Passing ``n_train = -1`` means "use everything not in val/test" -- the
-    natural full-dataset regime.
-
-    Gold reserve simulations (GOLD_SIMS) are always excluded from all splits.
-    """
-    sims = list_simulations(data_dir)
-    # Exclude gold reserve sims from all splits
-    gold = set(GOLD_SIMS)
-    sims = [s for s in sims if s not in gold]
-    rng = random.Random(seed)
-
-    # Group by geometry
-    by_geom: dict[str, list[str]] = {}
-    for s in sims:
-        by_geom.setdefault(s.split("_")[0], []).append(s)
-
-    for lst in by_geom.values():
-        rng.shuffle(lst)
-
-    full_mode = n_train < 0
-    if full_mode:
-        total_needed = n_val + n_test
-    else:
-        total_needed = n_train + n_val + n_test
-
-    picked: list[str] = []
-    geom_keys = sorted(by_geom.keys())
-    rng.shuffle(geom_keys)
-    idx = {g: 0 for g in geom_keys}
-    while len(picked) < total_needed:
-        progressed = False
-        for g in geom_keys:
-            if len(picked) >= total_needed:
-                break
-            i = idx[g]
-            if i < len(by_geom[g]):
-                picked.append(by_geom[g][i])
-                idx[g] += 1
-                progressed = True
-        if not progressed:
-            break
-    if len(picked) < total_needed:
-        raise RuntimeError(
-            f"Only {len(picked)} sims available, need {total_needed}"
-        )
-
-    if full_mode:
-        val = picked[:n_val]
-        test = picked[n_val:n_val + n_test]
-        held = set(val) | set(test)
-        train = [s for s in sims if s not in held]
-    else:
-        train = picked[:n_train]
-        val = picked[n_train:n_train + n_val]
-        test = picked[n_train + n_val:n_train + n_val + n_test]
-    return train, val, test
-
-
-def chunks_for_sims(
-    sims: Iterable[str], data_dir: Path | str = DATA_DIR,
-) -> list[ChunkRef]:
-    sims = set(sims)
-    return [c for c in list_chunks(data_dir) if c.sim in sims]
-
-
-# ---------------------------------------------------------------------------
-# Gold reserve: 6 simulations held out from all splits for final evaluation
-# ---------------------------------------------------------------------------
-
-# One sim from each of 3 data-rich geometries (1xxx and 3xxx families).
-# 2xxx geometries are excluded — only 1 sim each, too scarce to hold out.
-# These are hard-coded so they never leak into any split.
-GOLD_SIMS = [
-    "1023_25",  # 1xxx family, geometry 1023 (16 sims, 80 chunks)
-    "1094_26",  # 1xxx family, geometry 1094 (14 sims, 70 chunks)
-    "3006_17",  # 3xxx family, geometry 3006 ( 6 sims, 30 chunks)
-]
-
-
-def setup_gold_reserve() -> Path:
-    """Symlink gold reserve .npz files into gold_reserve/.
-
-    Returns the gold_reserve directory. Idempotent -- safe to call multiple
-    times.
-    """
-    GOLD_DIR.mkdir(exist_ok=True)
-    gold_chunks = chunks_for_sims(GOLD_SIMS)
-    for c in gold_chunks:
-        dst = GOLD_DIR / c.path.name
-        if not dst.exists():
-            dst.symlink_to(c.path.resolve())
-    return GOLD_DIR
-
-
-def gold_reserve_chunks() -> list[ChunkRef]:
-    """Return ChunkRefs for the gold reserve sims (from the main data dir)."""
-    return chunks_for_sims(GOLD_SIMS)
 
 
 # ---------------------------------------------------------------------------
@@ -363,22 +242,6 @@ def _gradient_tensor_np(
     A_reg = A + np.eye(3, dtype=A.dtype)[None] * lam
     G = np.linalg.solve(A_reg, B)                         # (N, 3, 3)
     return G
-
-
-def vorticity_np(
-    v: np.ndarray, pos: np.ndarray, nbrs: np.ndarray,
-    log_scale: float = 100.0,
-) -> np.ndarray:
-    """ω = curl(v), sign-preserving log-compressed as a feature.
-
-    The raw vorticity from a 16-point LSQ has very heavy tails at airfoil
-    edges and wake cores (>>1e5 1/s). Feeding that to a network through
-    simple z-score normalisation is unstable. We compress with
-        f(x) = sign(x) * log1p(|x| / log_scale)
-    which keeps direction and monotonicity but tames outliers.
-    """
-    G = _gradient_tensor_np(v, pos, nbrs)
-    return _vorticity_from_G(G, log_scale=log_scale)
 
 
 def _vorticity_from_G(G: np.ndarray, log_scale: float = 100.0) -> np.ndarray:
@@ -1058,14 +921,13 @@ def train(
                 cur_lr = opt.param_groups[0]["lr"]
                 mom_str = f"  mom={running_mom/done:.4f}" if mom_weight > 0 else ""
                 ens_str = f"  ens={running_ens/done:.4f}" if enstrophy_weight > 0 else ""
-                print(
+                logger.info(
                     f"  [ep {epoch+1}] step {done:>4}/{n_steps}  "
                     f"total={running_total/done:.4f}  "
                     f"data={running_data/done:.4f}  "
                     f"div={running_div/done:.4f}{mom_str}{ens_str}  "
                     f"lr={cur_lr:.2e}  "
                     f"({its:.2f} it/s, eta {eta:.0f}s)",
-                    flush=True,
                 )
 
         avg_data = running_data / max(len(order), 1)
@@ -1087,12 +949,11 @@ def train(
             mom_str = f"  mom={avg_mom:.4f}" if mom_weight > 0 else ""
             ens_str = f"  ens={avg_ens:.4f}" if enstrophy_weight > 0 else ""
             cur_lr = opt.param_groups[0]["lr"]
-            print(
+            logger.info(
                 f"[{model.__class__.__name__}] epoch {epoch+1}/{epochs}  "
                 f"total={avg_total:.4f}  data={avg_data:.4f}"
                 f"{div_str}{mom_str}{ens_str}  "
                 f"lr={cur_lr:.2e}  ({took:.1f}s){extra}",
-                flush=True,
             )
 
         # -- Periodic checkpoint saving ------------------------------------
@@ -1101,7 +962,7 @@ def train(
                 f"{ckpt_path_obj.stem}_ep{epoch+1}{ckpt_path_obj.suffix}"
             )
             _save_ckpt(model, stats, ep_path, epoch=epoch + 1)
-            print(f"  saved periodic checkpoint: {ep_path.name}", flush=True)
+            logger.info(f"  saved periodic checkpoint: {ep_path.name}")
 
         # -- Best-val checkpoint + early stopping --------------------------
         if ckpt_path_obj and val_m and val_m["rel_l2"] < best_val:
@@ -1112,11 +973,10 @@ def train(
             patience_counter += 1
 
         if early_stopping_patience > 0 and patience_counter >= early_stopping_patience:
-            print(
+            logger.info(
                 f"[{model.__class__.__name__}] early stopping at epoch {epoch+1} "
                 f"(no improvement for {early_stopping_patience} epochs, "
                 f"best val rel_l2={best_val:.4f})",
-                flush=True,
             )
             break
 

@@ -113,8 +113,6 @@ class BranchTrainer:
         outputs: dict[str, Any],
         executors: dict[str, Any],
     ) -> None:
-        self._nodes = nodes
-        self._edges = edges
         self._node_map = node_map
         self._outputs = outputs
         self._executors = executors

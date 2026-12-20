@@ -43,7 +43,6 @@ class RBLNode:
     """
 
     def __init__(self, node_data: dict[str, Any]) -> None:
-        self._data = node_data
         self.lambda_kernel: float = float(node_data.get("lambda_kernel", 1.0))
         self.lambda_residual: float = float(node_data.get("lambda_residual", 0.01))
 
@@ -112,7 +111,7 @@ class RBLAggregatorNode:
     """
 
     def __init__(self, node_data: dict[str, Any]) -> None:
-        self._data = node_data
+        pass  # no configuration
 
     def execute(self, inputs: dict[str, Any]) -> dict[str, Any]:
         r = np.asarray(inputs["X"], dtype=np.float32)

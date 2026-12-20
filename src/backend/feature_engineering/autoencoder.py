@@ -13,7 +13,6 @@ Hyperparameters:
 
 from __future__ import annotations
 
-import copy
 import logging
 from typing import Any
 
@@ -253,19 +252,6 @@ class Autoencoder:
         """Convenience: fit then transform."""
         return self.fit(X).transform(X)
 
-    @torch.no_grad()
-    def reconstruct(self, X: np.ndarray) -> np.ndarray:
-        """Full encode→decode round-trip (for diagnostics)."""
-        if not self._fitted:
-            raise RuntimeError("Autoencoder not fitted.")
-        device = self._device()
-        self._model.to(device)
-        self._model.eval()
-
-        X_t = torch.as_tensor(np.asarray(X, dtype=np.float32)).to(device)
-        x_hat, _ = self._model(X_t)
-        return x_hat.cpu().numpy()
-
     # ── pipeline interface ───────────────────────────────────────────────
 
     def execute(self, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -277,7 +263,6 @@ class Autoencoder:
         for downstream consumption.
         """
         X: np.ndarray = inputs["X"]
-        y = inputs.get("y")
 
         X_latent = self.fit_transform(X)
 

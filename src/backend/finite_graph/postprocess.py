@@ -1,20 +1,12 @@
-"""GRaM challenge postprocess: generate slice-video reports for a trained model.
+"""Finite Graph postprocessing: render ground-truth / prediction / |error|
+slice videos for one warped-ifw chunk with a trained checkpoint.
 
-Given a checkpoint (CNN / Graph / NO), loads a test chunk, runs inference,
-and renders side-by-side isoplot videos (ground truth | prediction | |error|)
-in the same style as data/analyze_data.ipynb.
-
-Usage
------
-    python postprocess.py --model cnn  --case 1021_13-0
-    python postprocess.py --model graph --case 1021_13-0 --plane xz
-    python postprocess.py --model no    --case 1021_13-0 --quantity velocity_y
-
-The output video is written to ./reports/<model>_<case>_<plane>_<quantity>.mp4.
+Used by the *Field Slice Video* pipeline node
+(:mod:`src.backend.postprocessing.field_slice_video`). Output files are
+written to ``proj_dir/finite_graph_reports/``.
 """
 from __future__ import annotations
 
-import argparse
 import io
 from pathlib import Path
 
@@ -168,15 +160,16 @@ def render_case_video(
     device: str = "cuda" if torch.cuda.is_available() else "cpu",
     out_dir: Path = REPORTS_DIR,
     ckpt_path: Path | str | None = None,
+    data_dir: Path | str = core.DATA_DIR,
 ) -> Path:
     """Render a single-case comparison video and return the output path."""
     # Locate the chunk
-    chunks = core.list_chunks()
+    chunks = core.list_chunks(data_dir)
     want = f"{case}.npz" if not case.endswith(".npz") else case
     try:
         cref = next(c for c in chunks if c.path.name == want)
     except StopIteration:
-        raise SystemExit(f"Chunk '{case}' not found in {core.DATA_DIR}")
+        raise ValueError(f"Chunk '{case}' not found in {data_dir}")
 
     # Inference
     model, stats = load_model(model_name, device, ckpt_path=ckpt_path)
@@ -201,7 +194,7 @@ def render_case_video(
     slab = (pos[:, ax_n].max() - pos[:, ax_n].min()) * 0.02
     mask = np.abs(pos[:, ax_n] - slice_val) < slab
     if mask.sum() < 50:
-        raise SystemExit(f"Slice has only {mask.sum()} points")
+        raise ValueError(f"Slice has only {mask.sum()} points")
 
     pts_h = pos[mask, ax_h]
     pts_v = pos[mask, ax_v]
@@ -254,67 +247,4 @@ def render_case_video(
         iio.imwrite(str(out), frames, duration=int(1000 / fps), loop=0)
     else:
         iio.imwrite(str(out), frames, fps=fps)
-    print(f"  saved: {out}  ({len(frames)} frames)")
     return out
-
-
-# ---------------------------------------------------------------------------
-# Per-model evaluation summary
-# ---------------------------------------------------------------------------
-
-def report(
-    model_name: str,
-    *,
-    n_train: int = 10, n_val: int = 5, n_test: int = 5,
-    case: str | None = None,
-    plane: str = "xz",
-    slice_idx: int = 1,
-    quantity: str = "velocity_magnitude",
-    device: str = "cuda" if torch.cuda.is_available() else "cpu",
-):
-    """Compute aggregated test metrics and render a sample video."""
-    _, _, test_sims = core.split_simulations(n_train, n_val, n_test)
-    test_chunks = core.chunks_for_sims(test_sims)
-
-    model, stats = load_model(model_name, device)
-    m = core.evaluate(model, test_chunks, stats, torch.device(device))
-    print(
-        f"[{model_name}] test  rel_l2={m['rel_l2']:.4f}  "
-        f"mae={m['mae']:.3f}  mse={m['mse']:.3f}"
-    )
-
-    if case is None:
-        case = test_chunks[0].path.stem
-    render_case_video(
-        model_name, case,
-        plane=plane, slice_idx=slice_idx, quantity=quantity, device=device,
-    )
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--model", choices=list(MODEL_REGISTRY), default="cnn")
-    ap.add_argument("--case", default=None, help="e.g. 1021_13-0 (without .npz)")
-    ap.add_argument("--plane", choices=list(_PLANE_AXES), default="xz")
-    ap.add_argument("--slice-idx", type=int, default=1)
-    ap.add_argument(
-        "--quantity",
-        choices=["velocity_magnitude", "velocity_x", "velocity_y", "velocity_z"],
-        default="velocity_magnitude",
-    )
-    ap.add_argument("--n-train", type=int, default=10)
-    ap.add_argument("--n-val", type=int, default=5)
-    ap.add_argument("--n-test", type=int, default=5)
-    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    args = ap.parse_args()
-
-    report(
-        args.model,
-        n_train=args.n_train, n_val=args.n_val, n_test=args.n_test,
-        case=args.case, plane=args.plane, slice_idx=args.slice_idx,
-        quantity=args.quantity, device=args.device,
-    )
-
-
-if __name__ == "__main__":
-    main()

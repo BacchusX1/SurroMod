@@ -2,7 +2,7 @@
 Data Digester Package
 =====================
 Each digester handles loading & preparing a specific data modality
-(scalar CSV, time-series, 2-D / 3-D field, geometry) and acts
+(scalar CSV / HDF5, 3-D fields) and acts
 as a pipeline-executable unit.
 
 The abstract ``DataDigester`` base class lives here so every
@@ -94,23 +94,3 @@ class DataDigester(ABC):
         if suffix in (".h5", ".hdf5", ".he5"):
             return "h5"
         return "csv"
-
-    @classmethod
-    def read_columns(cls, path: str) -> list[str]:
-        """
-        Convenience wrapper: return a flat list of column / dataset names.
-
-        For CSV files this is the header row.  For HDF5 files this is the
-        list of all dataset full-paths (e.g. ``"/flow/rho"``).
-        """
-        struct = cls.read_structure(path)
-        fmt = struct.get("format", "csv")
-        if fmt == "csv":
-            return struct.get("columns", [])
-        # H5 → flatten all dataset paths
-        names: list[str] = []
-        for grp_path, grp_info in struct.get("groups", {}).items():
-            for ds_name in grp_info.get("datasets", {}):
-                full = f"{grp_path}/{ds_name}" if grp_path != "/" else f"/{ds_name}"
-                names.append(full)
-        return names

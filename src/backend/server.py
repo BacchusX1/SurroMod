@@ -5,11 +5,20 @@ FastAPI-based REST server that exposes pipeline execution and helper
 endpoints consumed by the Vite frontend.
 
 Endpoints:
-    POST /api/pipeline/run      – execute a pipeline (nodes + edges)
-    POST /api/data/structure     – introspect a data file (CSV or HDF5)
-    POST /api/csv/columns       – (compat) column names from a CSV file
-    GET  /api/logs/stream       – SSE stream of backend log messages
-    GET  /api/health             – health check
+    POST /api/pipeline/run              – start a pipeline run (background job)
+    GET  /api/pipeline/poll/{job_id}    – poll a pipeline run
+    POST /api/pipeline/cancel/{job_id}  – cancel a pipeline run
+    POST /api/pipeline/export           – generate a standalone train.py
+    POST /api/upload                    – upload a data file (CSV / HDF5)
+    POST /api/data/structure            – introspect a data file
+    POST /api/workflow/save             – bundle a workflow as .pkl
+    GET  /api/workflow/download/{id}    – download a saved workflow
+    POST /api/workflow/load             – restore a workflow from .pkl
+    POST /api/hp-tuner/agent/run        – run agent-based HP tuning
+    POST /api/hp-tuner/agent/stop       – cancel agent-based HP tuning
+    GET  /api/reports/{file}            – serve a rendered report (gif)
+    GET  /api/logs/stream               – SSE stream of backend log messages
+    GET  /api/health                    – health check
 """
 
 from __future__ import annotations
@@ -17,7 +26,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import pickle
-import queue
 import re
 import shutil
 import sys
@@ -38,7 +46,7 @@ ROOT = Path(__file__).resolve().parent.parent.parent  # → SurroMod/
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.backend.pipeline_executor import run_pipeline  # noqa: E402
+from src.backend.pipeline_executor import PipelineCancelled, run_pipeline  # noqa: E402
 
 # ── Upload directory ──────────────────────────────────────────────────────
 
@@ -63,7 +71,6 @@ class _LogBroadcaster(logging.Handler):
     def __init__(self) -> None:
         super().__init__()
         self._subscribers: list[asyncio.Queue[str]] = []
-        self._loop: asyncio.AbstractEventLoop | None = None
 
     def subscribe(self) -> asyncio.Queue[str]:
         """Create and return a new subscriber queue."""
@@ -141,19 +148,39 @@ logger = logging.getLogger(__name__)
 
 _pipeline_jobs_lock = threading.Lock()
 _pipeline_jobs: dict[str, dict] = {}
-# Each entry: {"status": "running"|"done"|"error", "result": ..., "error": ...}
+# Each entry: {"status": "running"|"done"|"error"|"cancelled",
+#              "cancel": threading.Event, "result": ..., "error": ...}
 
 
-def _pipeline_job_run(job_id: str, nodes: list, edges: list, seed: int | None) -> None:
+def _pipeline_job_run(
+    job_id: str, nodes: list, edges: list, seed: int | None, cancel: threading.Event,
+) -> None:
     """Background worker: run the pipeline and store the result."""
     try:
-        result = run_pipeline(nodes, edges, seed=seed)
-        with _pipeline_jobs_lock:
-            _pipeline_jobs[job_id] = {"status": "done", "result": result}
+        result = run_pipeline(nodes, edges, seed=seed, should_stop=cancel.is_set)
+        update = {"status": "done", "result": result}
+    except PipelineCancelled:
+        logger.info("Pipeline job %s cancelled.", job_id)
+        update = {"status": "cancelled"}
     except Exception as exc:
         logger.error("Pipeline job %s error:\n%s", job_id, traceback.format_exc())
-        with _pipeline_jobs_lock:
-            _pipeline_jobs[job_id] = {"status": "error", "error": str(exc)}
+        update = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        _release_gpu_memory()
+    with _pipeline_jobs_lock:
+        _pipeline_jobs[job_id].update(update)
+
+
+def _release_gpu_memory() -> None:
+    """Return cached CUDA memory after a job so the next run starts clean."""
+    import gc
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:  # torch missing or CUDA unusable — nothing to release
+        pass
 
 
 # ── Agent-based tuning cancellation registry ─────────────────────────────
@@ -200,10 +227,6 @@ class PipelineRequest(BaseModel):
     seed: int | None = None
 
 
-class CSVColumnsRequest(BaseModel):
-    path: str
-
-
 class StructureRequest(BaseModel):
     path: str
 
@@ -237,12 +260,13 @@ def pipeline_run(req: PipelineRequest) -> dict[str, Any]:
     ``GET /api/pipeline/poll/{job_id}`` for the result.
     """
     job_id = uuid.uuid4().hex
+    cancel = threading.Event()
     with _pipeline_jobs_lock:
-        _pipeline_jobs[job_id] = {"status": "running"}
+        _pipeline_jobs[job_id] = {"status": "running", "cancel": cancel}
 
     t = threading.Thread(
         target=_pipeline_job_run,
-        args=(job_id, req.nodes, req.edges, req.seed),
+        args=(job_id, req.nodes, req.edges, req.seed, cancel),
         daemon=True,
     )
     t.start()
@@ -269,18 +293,27 @@ def pipeline_poll(job_id: str) -> dict[str, Any]:
     if job["status"] == "running":
         return {"ok": True, "status": "running"}
 
-    if job["status"] == "error":
-        return {"ok": True, "status": "error", "error": job.get("error", "Unknown error")}
-
-    # done — attach result and cache model artifacts
-    result = job.get("result", {})
-    app.state.last_run_results = result.get("node_results", {})
-
-    # Clean up finished job to avoid unbounded memory growth
+    # Finished — drop the job to avoid unbounded memory growth.
     with _pipeline_jobs_lock:
         _pipeline_jobs.pop(job_id, None)
 
-    return {"ok": True, "status": "done", **result}
+    if job["status"] == "error":
+        return {"ok": True, "status": "error", "error": job.get("error", "Unknown error")}
+    if job["status"] == "cancelled":
+        return {"ok": True, "status": "cancelled"}
+    return {"ok": True, "status": "done", **job.get("result", {})}
+
+
+@app.post("/api/pipeline/cancel/{job_id}")
+def pipeline_cancel(job_id: str) -> dict[str, Any]:
+    """Ask a running pipeline to stop before its next node."""
+    with _pipeline_jobs_lock:
+        job = _pipeline_jobs.get(job_id)
+    if job is None:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "Job not found"})
+    job["cancel"].set()
+    logger.info("Pipeline job %s: cancellation requested (stops before next node).", job_id)
+    return {"ok": True}
 
 
 @app.post("/api/data/structure")
@@ -307,24 +340,6 @@ def data_structure(req: StructureRequest) -> dict[str, Any]:
         return {"ok": True, "structure": struct}
     except Exception as exc:
         logger.error("Data structure error: %s", exc)
-        return JSONResponse(
-            status_code=500,
-            content={"ok": False, "error": str(exc)},
-        )
-
-
-@app.post("/api/csv/columns")
-def csv_columns(req: CSVColumnsRequest) -> dict[str, Any]:
-    """Backward-compatible endpoint: return column names from a CSV file."""
-    try:
-        resolved = resolve_upload_path(req.path)
-        from src.backend.data_digester.scalar_data_digester import ScalarDataDigester
-
-        struct = ScalarDataDigester.read_structure(str(resolved))
-        columns = struct.get("columns", [])
-        return {"ok": True, "columns": columns}
-    except Exception as exc:
-        logger.error("CSV columns error: %s", exc)
         return JSONResponse(
             status_code=500,
             content={"ok": False, "error": str(exc)},
@@ -395,8 +410,10 @@ async def logs_stream():
             while True:
                 try:
                     msg = await asyncio.wait_for(sub_queue.get(), timeout=30.0)
-                    # SSE format: data lines followed by blank line
-                    yield f"data: {msg}\n\n"
+                    # SSE: every line of a multi-line message (e.g. a traceback)
+                    # needs its own "data:" prefix, otherwise browsers drop it.
+                    data = "\n".join(f"data: {line}" for line in msg.splitlines() or [""])
+                    yield f"{data}\n\n"
                 except asyncio.TimeoutError:
                     # Send a keep-alive comment to prevent connection timeout
                     yield ": keepalive\n\n"
@@ -473,8 +490,8 @@ def workflow_save(req: WorkflowSaveRequest) -> dict[str, Any]:
 @app.get("/api/workflow/download/{file_id}")
 def workflow_download(file_id: str) -> Response:
     """Download a saved workflow pickle file."""
-    fpath = WORKFLOWS_DIR / file_id
-    if not fpath.exists():
+    fpath = (WORKFLOWS_DIR / file_id).resolve()
+    if fpath.parent != WORKFLOWS_DIR.resolve() or not fpath.is_file():
         return Response(content="Not found", status_code=404)
     data = fpath.read_bytes()
     return Response(
@@ -523,21 +540,6 @@ async def workflow_load(file: UploadFile = File(...)) -> dict[str, Any]:
         return {"ok": True, "name": name, "nodes": nodes, "edges": edges}
     except Exception as exc:
         logger.error("Workflow load error:\n%s", traceback.format_exc())
-        return JSONResponse(
-            status_code=500,
-            content={"ok": False, "error": str(exc)},
-        )
-
-
-@app.get("/api/workflow/list")
-def workflow_list() -> dict[str, Any]:
-    """List all saved workflow files."""
-    try:
-        files = sorted(WORKFLOWS_DIR.glob("*.pkl"), key=lambda p: p.stat().st_mtime, reverse=True)
-        items = [{"fileId": f.name, "name": f.stem} for f in files]
-        return {"ok": True, "workflows": items}
-    except Exception as exc:
-        logger.error("Workflow list error: %s", exc)
         return JSONResponse(
             status_code=500,
             content={"ok": False, "error": str(exc)},
@@ -707,8 +709,6 @@ def hp_tuner_agent_stop(req: HPTunerAgentStopRequest) -> dict[str, Any]:
     return {"ok": True}
 
 
-# ── CLI entry point ──────────────────────────────────────────────────────
-
 # ── Pipeline Code Export ──────────────────────────────────────────────────
 
 OUTPUTS_DIR = ROOT / "proj_dir" / "outputs"
@@ -758,6 +758,21 @@ def pipeline_export(req: PipelineExportRequest) -> dict[str, Any]:
             status_code=500,
             content={"ok": False, "error": str(exc)},
         )
+
+
+# ── Rendered reports ─────────────────────────────────────────────────────
+
+REPORTS_DIR = ROOT / "proj_dir" / "finite_graph_reports"
+
+
+@app.get("/api/reports/{file_name}")
+def report_file(file_name: str) -> Response:
+    """Serve a rendered report (e.g. a Field Slice Video gif) by file name."""
+    path = (REPORTS_DIR / file_name).resolve()
+    if path.parent != REPORTS_DIR.resolve() or not path.is_file():
+        return Response(content="Not found", status_code=404)
+    media = "image/gif" if path.suffix == ".gif" else "application/octet-stream"
+    return Response(content=path.read_bytes(), media_type=media)
 
 
 if __name__ == "__main__":

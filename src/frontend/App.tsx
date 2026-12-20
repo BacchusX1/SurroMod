@@ -1,360 +1,343 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Canvas from './components/Canvas';
 import Inspector from './components/Inspector';
 import OutputPanel from './components/OutputPanel';
+import Icon, { type IconName } from './components/Icon';
 import useStore from './store';
+import type { HPTunerNodeData } from './types';
 
-// ─── Inline SVG Logo ────────────────────────────────────────────────────────
+// ─── Brand ──────────────────────────────────────────────────────────────────
 
-function Logo({ theme }: { theme: 'dark' | 'light' }) {
-  if (theme === 'dark') {
-    return (
-      <svg className="app__logo-svg" viewBox="0 0 720 200" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="gradCurveDark" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="#4F46E5" />
-            <stop offset="50%" stopColor="#3B82F6" />
-            <stop offset="100%" stopColor="#60A5FA" />
-          </linearGradient>
-          <linearGradient id="gradFillDark" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.18" />
-            <stop offset="100%" stopColor="#60A5FA" stopOpacity="0.02" />
-          </linearGradient>
-          <filter id="softGlow" x="-50%" y="-50%" width="200%" height="200%">
-            <feGaussianBlur stdDeviation="4" result="coloredBlur" />
-            <feMerge>
-              <feMergeNode in="coloredBlur" />
-              <feMergeNode in="SourceGraphic" />
-            </feMerge>
-          </filter>
-        </defs>
-        {[[60,120],[120,80],[180,150],[240,100],[300,130],[360,90],[420,120],[480,80],[540,140],[600,100]].map(([cx,cy],i)=>(
-          <circle key={i} cx={cx} cy={cy} r={4} fill="#93C5FD" filter="url(#softGlow)" />
-        ))}
-        <path fill="url(#gradFillDark)" d="M50 140 C120 80,240 160,360 90 C480 40,600 140,670 100 L670 180 L50 180 Z" />
-        <path fill="none" stroke="url(#gradCurveDark)" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" filter="url(#softGlow)"
-          d="M50 140 C120 80,240 160,360 90 C480 40,600 140,670 100" />
-        <text x="50" y="195" fill="#F1F5F9" fontFamily="system-ui,-apple-system,sans-serif" fontWeight="500" fontSize="46" letterSpacing="1.5">SurroMod</text>
-      </svg>
-    );
-  }
+function Brand() {
   return (
-    <svg className="app__logo-svg" viewBox="0 0 720 200" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <linearGradient id="gradCurveLight" x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor="#0F172A" />
-          <stop offset="100%" stopColor="#2563EB" />
-        </linearGradient>
-        <linearGradient id="gradFillLight" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor="#2563EB" stopOpacity="0.3" />
-          <stop offset="100%" stopColor="#0F172A" stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      {[[60,120],[120,80],[180,150],[240,100],[300,130],[360,90],[420,120],[480,80],[540,140],[600,100]].map(([cx,cy],i)=>(
-        <circle key={i} cx={cx} cy={cy} r={4} fill="#0F172A" />
-      ))}
-      <path fill="url(#gradFillLight)" d="M50 140 C120 80,240 160,360 90 C480 40,600 140,670 100 L670 180 L50 180 Z" />
-      <path fill="none" stroke="url(#gradCurveLight)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"
-        d="M50 140 C120 80,240 160,360 90 C480 40,600 140,670 100" />
-      <text x="50" y="195" fill="#0F172A" fontFamily="system-ui,-apple-system,sans-serif" fontWeight="500" fontSize="46" letterSpacing="1.5">SurroMod</text>
-    </svg>
-  );
-}
-
-// ─── Tab Bar (Chrome-style) ─────────────────────────────────────────────────
-
-function TabBar() {
-  const { tabs, activeTabId, addTab, removeTab, setActiveTab, renameTab } = useStore();
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editValue, setEditValue] = useState('');
-
-  const startRename = (id: string, name: string) => {
-    setEditingId(id);
-    setEditValue(name);
-  };
-
-  const commitRename = () => {
-    if (editingId && editValue.trim()) {
-      renameTab(editingId, editValue.trim());
-    }
-    setEditingId(null);
-  };
-
-  return (
-    <div className="tab-bar">
-      {tabs.map((tab) => (
-        <div
-          key={tab.id}
-          className={`tab-bar__tab ${tab.id === activeTabId ? 'tab-bar__tab--active' : ''}`}
-          onClick={() => setActiveTab(tab.id)}
-          onDoubleClick={() => startRename(tab.id, tab.name)}
-        >
-          {editingId === tab.id ? (
-            <input
-              className="tab-bar__input"
-              value={editValue}
-              onChange={(e) => setEditValue(e.target.value)}
-              onBlur={commitRename}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commitRename();
-                if (e.key === 'Escape') setEditingId(null);
-              }}
-              autoFocus
-              onClick={(e) => e.stopPropagation()}
-            />
-          ) : (
-            <span className="tab-bar__label">{tab.name}</span>
-          )}
-          {tabs.length > 1 && (
-            <button
-              className="tab-bar__close"
-              onClick={(e) => {
-                e.stopPropagation();
-                removeTab(tab.id);
-              }}
-            >
-              ×
-            </button>
-          )}
-        </div>
-      ))}
-      <button className="tab-bar__add" onClick={addTab} title="New tab">
-        +
-      </button>
+    <div className="brand">
+      <img src="/favicon.svg" width={24} height={24} alt="" />
+      <span className="brand__name">SurroMod</span>
     </div>
   );
 }
 
-// ─── Settings Modal ─────────────────────────────────────────────────────────
+// ─── Small building blocks ──────────────────────────────────────────────────
 
-function SettingsModal() {
-  const { theme, setTheme, settingsOpen, toggleSettings, globalSeed, setGlobalSeed } = useStore();
+function ToolButton({
+  icon, label, onClick, disabled, active, variant, showLabel = true, shortcut,
+}: {
+  icon: IconName;
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  active?: boolean;
+  variant?: 'run' | 'stop';
+  showLabel?: boolean;
+  shortcut?: string;
+}) {
+  return (
+    <button
+      type="button"
+      className={`tool-btn${variant ? ` tool-btn--${variant}` : ''}${active ? ' tool-btn--active' : ''}${showLabel ? '' : ' tool-btn--icon'}`}
+      onClick={onClick}
+      disabled={disabled}
+      aria-pressed={active}
+      aria-label={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
+    >
+      <Icon name={icon} size={15} className={icon === 'loader' ? 'spin' : undefined} />
+      {showLabel && <span>{label}</span>}
+    </button>
+  );
+}
 
-  if (!settingsOpen) return null;
+function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+        <header className="modal__head">
+          <h2>{title}</h2>
+          <button className="icon-btn" onClick={onClose} aria-label="Close"><Icon name="x" size={16} /></button>
+        </header>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+// ─── Tabs ───────────────────────────────────────────────────────────────────
+
+function TabBar() {
+  const tabs = useStore((s) => s.tabs);
+  const activeTabId = useStore((s) => s.activeTabId);
+  const { addTab, removeTab, setActiveTab, renameTab } = useStore.getState();
+  const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
+
+  const commit = () => {
+    if (editing?.value.trim()) renameTab(editing.id, editing.value.trim());
+    setEditing(null);
+  };
 
   return (
-    <div className="settings-overlay" onClick={toggleSettings}>
-      <div className="settings-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="settings-modal__header">
-          <h3>Settings</h3>
-          <button className="settings-modal__close" onClick={toggleSettings}>
-            ×
-          </button>
-        </div>
-        <div className="settings-modal__body">
-          <label className="settings-modal__field">
-            <span>Theme</span>
-            <select
-              value={theme}
-              onChange={(e) => setTheme(e.target.value as 'dark' | 'light')}
-            >
-              <option value="dark">Dark</option>
-              <option value="light">Light</option>
-            </select>
-          </label>
-          <label className="settings-modal__field">
-            <span>Random Seed</span>
-            <div className="settings-modal__control-row">
-              <input
-                type="number"
-                min={0}
-                step={1}
-                placeholder="None (non-deterministic)"
-                value={globalSeed ?? ''}
-                onChange={(e) => {
-                  const val = e.target.value.trim();
-                  setGlobalSeed(val === '' ? null : parseInt(val, 10));
-                }}
-                className="settings-modal__seed-input"
-              />
-              {globalSeed !== null && (
+    <nav className="tabs" aria-label="Pipelines">
+      <div className="tabs__list" role="tablist">
+        {tabs.map((tab) => {
+          const active = tab.id === activeTabId;
+          return (
+            <div key={tab.id} className={`tabs__tab${active ? ' tabs__tab--active' : ''}`}>
+              {editing?.id === tab.id ? (
+                <input
+                  className="tabs__input"
+                  autoFocus
+                  value={editing.value}
+                  onChange={(e) => setEditing({ id: tab.id, value: e.target.value })}
+                  onBlur={commit}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') commit();
+                    if (e.key === 'Escape') setEditing(null);
+                  }}
+                  aria-label="Pipeline name"
+                />
+              ) : (
                 <button
-                  className="settings-modal__clear-seed"
-                  onClick={() => setGlobalSeed(null)}
-                  title="Clear seed"
+                  role="tab"
+                  aria-selected={active}
+                  className="tabs__label"
+                  onClick={() => setActiveTab(tab.id)}
+                  onDoubleClick={() => setEditing({ id: tab.id, value: tab.name })}
+                  title="Double-click to rename"
                 >
-                  Clear
+                  {tab.name}
+                </button>
+              )}
+              {tabs.length > 1 && (
+                <button className="tabs__close" onClick={() => removeTab(tab.id)} aria-label={`Close ${tab.name}`}>
+                  <Icon name="x" size={12} />
                 </button>
               )}
             </div>
-          </label>
-          <p className="settings-modal__hint">
-            Set a seed to make all training runs reproducible.
-          </p>
+          );
+        })}
+      </div>
+      <button className="icon-btn" onClick={addTab} aria-label="New pipeline" title="New pipeline">
+        <Icon name="plus" size={15} />
+      </button>
+    </nav>
+  );
+}
+
+// ─── Dialogs ────────────────────────────────────────────────────────────────
+
+function SaveDialog({ onClose }: { onClose: () => void }) {
+  const saveWorkflow = useStore((s) => s.saveWorkflow);
+  const initial = useStore((s) => s.tabs.find((t) => t.id === s.activeTabId)?.name ?? 'workflow');
+  const [name, setName] = useState(initial);
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setBusy(true);
+    await saveWorkflow(name.trim());
+    setBusy(false);
+    onClose();
+  };
+
+  return (
+    <Modal title="Save workflow" onClose={onClose}>
+      <form className="modal__body" onSubmit={submit}>
+        <label className="field">
+          <span className="field__label">Name</span>
+          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <p className="muted">Downloads the pipeline as a <code>.pkl</code> file you can open later.</p>
+        <div className="modal__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn--primary" disabled={busy || !name.trim()}>
+            <Icon name="save" size={14} /> {busy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function SettingsDialog() {
+  const theme = useStore((s) => s.theme);
+  const seed = useStore((s) => s.globalSeed);
+  const { setTheme, setGlobalSeed, setSettingsOpen } = useStore.getState();
+
+  return (
+    <Modal title="Settings" onClose={() => setSettingsOpen(false)}>
+      <div className="modal__body">
+        <div className="field">
+          <span className="field__label">Theme</span>
+          <div className="segmented" role="radiogroup" aria-label="Theme">
+            {(['dark', 'light'] as const).map((t) => (
+              <button key={t} role="radio" aria-checked={theme === t}
+                className={`segmented__btn${theme === t ? ' segmented__btn--active' : ''}`} onClick={() => setTheme(t)}>
+                {t === 'dark' ? 'Dark' : 'Light'}
+              </button>
+            ))}
+          </div>
+        </div>
+        <label className="field">
+          <span className="field__label">Global random seed</span>
+          <div className="input-row">
+            <input
+              className="input input--mono"
+              type="number"
+              placeholder="Random every run"
+              value={seed ?? ''}
+              onChange={(e) => setGlobalSeed(e.target.value === '' ? null : Math.trunc(Number(e.target.value)))}
+            />
+            {seed != null && (
+              <button type="button" className="btn btn--ghost" onClick={() => setGlobalSeed(null)}>Clear</button>
+            )}
+          </div>
+          <span className="muted">Seeds NumPy, PyTorch and splits for reproducible runs. Empty = non-deterministic.</span>
+        </label>
+        <div className="shortcuts">
+          <span className="field__label">Shortcuts</span>
+          <dl className="kv">
+            <div><dt>Undo / redo</dt><dd><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd></dd></div>
+            <div><dt>Copy / paste nodes</dt><dd><kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>V</kbd></dd></div>
+            <div><dt>Delete selection</dt><dd><kbd>Del</kbd></dd></div>
+            <div><dt>Multi-select</dt><dd><kbd>Shift</kbd>+click or drag</dd></div>
+            <div><dt>Pan</dt><dd>Right / middle mouse drag</dd></div>
+          </dl>
         </div>
       </div>
+    </Modal>
+  );
+}
+
+// ─── Notifications ──────────────────────────────────────────────────────────
+
+function Toasts() {
+  const notices = useStore((s) => s.notices);
+  const dismiss = useStore((s) => s.dismissNotice);
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {notices.map((n) => (
+        <div key={n.id} className={`toast toast--${n.kind}`}>
+          <Icon name={n.kind === 'error' ? 'alert' : n.kind === 'success' ? 'check' : 'sparkles'} size={15} />
+          <span>{n.text}</span>
+          <button className="icon-btn icon-btn--sm" onClick={() => dismiss(n.id)} aria-label="Dismiss"><Icon name="x" size={12} /></button>
+        </div>
+      ))}
     </div>
   );
 }
 
-// ─── Resizable Inspector wrapper ────────────────────────────────────────────
-
-function ResizableInspector() {
-  const { inspectorWidth, setInspectorWidth } = useStore();
-  const isResizing = useRef(false);
-
-  const onMouseDown = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      isResizing.current = true;
-
-      const onMouseMove = (ev: MouseEvent) => {
-        if (!isResizing.current) return;
-        const newWidth = window.innerWidth - ev.clientX;
-        setInspectorWidth(newWidth);
-      };
-
-      const onMouseUp = () => {
-        isResizing.current = false;
-        document.removeEventListener('mousemove', onMouseMove);
-        document.removeEventListener('mouseup', onMouseUp);
-        document.body.style.cursor = '';
-        document.body.style.userSelect = '';
-      };
-
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp);
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
-    },
-    [setInspectorWidth],
+function ErrorBanner() {
+  const error = useStore((s) => s.pipelineError);
+  const dismiss = useStore((s) => s.dismissPipelineError);
+  const openOutput = () => !useStore.getState().outputPanelOpen && useStore.getState().toggleOutputPanel();
+  if (!error) return null;
+  return (
+    <div className="error-banner" role="alert">
+      <Icon name="alert" size={16} />
+      <div className="error-banner__text">
+        <strong>Pipeline failed</strong>
+        <span>{error}</span>
+      </div>
+      <button className="btn btn--ghost btn--sm" onClick={openOutput}>Show log</button>
+      <button className="icon-btn" onClick={dismiss} aria-label="Dismiss error"><Icon name="x" size={14} /></button>
+    </div>
   );
+}
+
+// ─── Header ─────────────────────────────────────────────────────────────────
+
+function Toolbar({ onSave }: { onSave: () => void }) {
+  const running = useStore((s) => s.pipelineRunning);
+  const stopping = useStore((s) => s.pipelineStopping);
+  const labels = useStore((s) => s.showConnectionLabels);
+  const outputOpen = useStore((s) => s.outputPanelOpen);
+  const empty = useStore((s) => s.nodes.length === 0);
+  useStore((s) => s.historyVersion); // re-render when undo/redo availability changes
+  const tuning = useStore((s) =>
+    s.tabs.some((t) => (t.id === s.activeTabId ? s.nodes : t.nodes)
+      .some((n) => n.data.category === 'hp_tuner' && (n.data as HPTunerNodeData).tuningStatus === 'running')),
+  );
+  const store = useStore.getState();
+  const fileRef = useRef<HTMLInputElement>(null);
 
   return (
-    <>
-      <div className="resize-handle" onMouseDown={onMouseDown} />
-      <div style={{ width: inspectorWidth, minWidth: 200, flexShrink: 0 }}>
-        <Inspector />
+    <div className="toolbar">
+      <div className="toolbar__group">
+        <ToolButton icon="undo" label="Undo" shortcut="Ctrl+Z" showLabel={false} onClick={store.undo} disabled={!store.canUndo()} />
+        <ToolButton icon="redo" label="Redo" shortcut="Ctrl+Y" showLabel={false} onClick={store.redo} disabled={!store.canRedo()} />
       </div>
-    </>
+      <div className="toolbar__group">
+        <ToolButton icon="folder" label="Open" onClick={() => fileRef.current?.click()} />
+        <ToolButton icon="save" label="Save" onClick={onSave} disabled={empty} />
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".pkl"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) store.loadWorkflow(f);
+            e.target.value = '';
+          }}
+        />
+      </div>
+      <div className="toolbar__group">
+        <ToolButton icon="tag" label="Port labels" showLabel={false} active={labels} onClick={store.toggleConnectionLabels} />
+        <ToolButton icon="terminal" label="Output" showLabel={false} active={outputOpen} onClick={store.toggleOutputPanel} />
+        <ToolButton icon="settings" label="Settings" showLabel={false} onClick={() => store.setSettingsOpen(true)} />
+      </div>
+      <div className="toolbar__group">
+        {running || tuning ? (
+          <ToolButton
+            icon={stopping ? 'loader' : 'stop'}
+            label={stopping ? 'Stopping…' : 'Stop'}
+            variant="stop"
+            onClick={store.stopEverything}
+            disabled={stopping}
+          />
+        ) : null}
+        <ToolButton
+          icon={running ? 'loader' : 'play'}
+          label={running ? 'Running…' : 'Run'}
+          variant="run"
+          onClick={store.runPipeline}
+          disabled={running || empty}
+        />
+      </div>
+    </div>
   );
 }
 
 // ─── App ────────────────────────────────────────────────────────────────────
 
 export default function App() {
-  const { theme, toggleSettings, runPipeline, stopEverything, pipelineRunning, pipelineError, toggleOutputPanel, showConnectionLabels, toggleConnectionLabels } = useStore();
-  const loadInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (showConnectionLabels) {
-      document.documentElement.classList.add('show-connection-labels');
-    } else {
-      document.documentElement.classList.remove('show-connection-labels');
-    }
-  }, [showConnectionLabels]);
-
-  const handleSave = useCallback(() => {
-    const name = prompt('Workflow name:', useStore.getState().tabs.find(
-      (t) => t.id === useStore.getState().activeTabId
-    )?.name ?? 'My Workflow');
-    if (name) {
-      useStore.getState().saveCurrentWorkflow(name);
-    }
-  }, []);
-
-  const handleLoad = useCallback(() => {
-    loadInputRef.current?.click();
-  }, []);
-
-  const handleLoadFile = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      useStore.getState().loadWorkflow(file);
-    }
-    e.target.value = '';
-  }, []);
+  const settingsOpen = useStore((s) => s.settingsOpen);
+  const showLabels = useStore((s) => s.showConnectionLabels);
+  const [saveOpen, setSaveOpen] = useState(false);
 
   return (
-    <div className="app">
+    <div className={`app${showLabels ? ' app--edge-labels' : ''}`}>
       <header className="app__header">
-        <h1 className="app__logo">
-          <Logo theme={theme} />
-        </h1>
-        <div className="app__spacer" />
-        <button
-          className={`app__btn${showConnectionLabels ? ' app__btn--active' : ''}`}
-          onClick={toggleConnectionLabels}
-          title="Toggle connection labels"
-        >
-          ⌗ Labels
-        </button>
-        <button
-          className="app__btn"
-          onClick={handleSave}
-          title="Save workflow to file"
-        >
-          💾 Save
-        </button>
-        <button
-          className="app__btn"
-          onClick={handleLoad}
-          title="Load workflow from file"
-        >
-          📂 Load
-        </button>
-        <input
-          ref={loadInputRef}
-          type="file"
-          accept=".pkl,.pickle"
-          style={{ display: 'none' }}
-          onChange={handleLoadFile}
-        />
-        <div className="app__separator" />
-        <button
-          className="app__btn app__btn--run"
-          title="Run pipeline"
-          onClick={runPipeline}
-          disabled={pipelineRunning}
-        >
-          {pipelineRunning ? '⏳ Running…' : '▶ Run'}
-        </button>
-        <button
-          className="app__btn app__btn--stop"
-          title="Stop all running operations"
-          onClick={stopEverything}
-          disabled={!pipelineRunning}
-        >
-          ⏹ Stop
-        </button>
-        <button className="app__btn app__btn--debug" title="Debug (step-by-step)">
-          🐛 Debug
-        </button>
-        <button
-          className="app__btn"
-          onClick={toggleOutputPanel}
-          title="Toggle output panel"
-        >
-          📋 Output
-        </button>
-        <button
-          className="app__btn app__btn--settings"
-          onClick={toggleSettings}
-          title="Settings"
-        >
-          ⚙
-        </button>
+        <Brand />
+        <TabBar />
+        <Toolbar onSave={() => setSaveOpen(true)} />
       </header>
-
-      <TabBar />
-
-      <div className="app__content">
+      <ErrorBanner />
+      <div className="app__body">
         <main className="app__main">
           <Canvas />
-          <ResizableInspector />
+          <OutputPanel />
         </main>
-
-        <OutputPanel />
+        <Inspector />
       </div>
-
-      {pipelineError && (
-        <div className="pipeline-error" onClick={() => useStore.getState().clearResults()}>
-          <span>⚠ Pipeline Error: {pipelineError}</span>
-          <button className="pipeline-error__close">×</button>
-        </div>
-      )}
-
-      <SettingsModal />
+      {settingsOpen && <SettingsDialog />}
+      {saveOpen && <SaveDialog onClose={() => setSaveOpen(false)} />}
+      <Toasts />
     </div>
   );
 }

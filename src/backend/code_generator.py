@@ -4,16 +4,15 @@ Code Generator
 Traverses a SurroMod pipeline graph backwards from a CodeExporter node and
 emits a standalone ``train.py`` that replicates the pipeline without the GUI.
 
-Supports MLP / sklearn regressors and classifiers: a sequential X/y
-transformation chain ending in a fit() call.
+Supports scalar pipelines: a CSV input, the scalar feature-engineering
+nodes (Scaler, PCA, Autoencoder, Dataset Split) and an
+MLP or KRR regressor, emitted as a sequential X/y chain ending in fit().
 """
 
 from __future__ import annotations
 
-import textwrap
 from collections import defaultdict, deque
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 
@@ -43,12 +42,12 @@ def _topo_sort(nodes: list[dict], edges: list[dict]) -> list[str]:
 def _find_connected_regressor(
     nodes: list[dict], edges: list[dict], exporter_node_id: str
 ) -> dict | None:
-    """Return the regressor/classifier node whose output connects to the exporter."""
+    """Return the regressor node whose output connects to the exporter."""
     src_ids = {e["source"] for e in edges if e["target"] == exporter_node_id}
     node_map = {n["id"]: n for n in nodes}
     for sid in src_ids:
         nd = node_map.get(sid)
-        if nd and nd.get("data", {}).get("category") in ("regressor", "classifier"):
+        if nd and nd.get("data", {}).get("category") == "regressor":
             return nd
     return None
 
@@ -83,9 +82,25 @@ def _hp(node_data: dict) -> dict:
     return node_data.get("hyperparams", {})
 
 
+_EXPORTABLE_MODELS = {"MLP", "KRR"}
+
+
+def _check_exportable(subgraph: list[dict]) -> None:
+    """Raise a user-facing error for nodes the generator cannot reproduce."""
+    for node in subgraph:
+        data = _node_data(node)
+        cat = data.get("category")
+        if cat == "input" and data.get("inputKind", "scalar") != "scalar":
+            raise ValueError("Code export supports scalar (CSV) inputs only.")
+        if cat == "regressor" and data.get("model") not in _EXPORTABLE_MODELS:
+            raise ValueError(
+                f"Code export supports MLP and KRR regressors only "
+                f"(got '{data.get('model')}')."
+            )
+
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Classic (MLP / sklearn) code generators  —  largely unchanged, improved
+# Code generators
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _upload_path(source: str) -> str:
@@ -97,29 +112,19 @@ def _upload_path(source: str) -> str:
 
 
 def _gen_input(nd_data: dict, var: str) -> str:
-    kind     = nd_data.get("inputKind", "scalar")
     source   = nd_data.get("source", "")
     features = nd_data.get("features", [])
     labels   = nd_data.get("labels", [])
     filepath = _upload_path(source)
-    fname    = nd_data.get("fileName", source)
-
-    if kind == "scalar":
-        return (
-            f"# ── Input: {nd_data.get('label', 'Scalar Data')} ──\n"
-            f"import pandas as pd\n"
-            f"_df_{var} = pd.read_csv(r\"{filepath}\")\n"
-            f"{var}_X = _df_{var}[{repr(features)}].values.astype(float)\n"
-            f"{var}_y = _df_{var}[{repr(labels)}].values.astype(float)\n"
-            f"{var}_feature_names = {repr(features)}\n"
-            f"{var}_label_names   = {repr(labels)}\n"
-        )
 
     return (
-        f"# ── Input: {nd_data.get('label', kind)} ──\n"
-        f"# TODO: load {kind} data from r\"{filepath}\"\n"
-        f"{var}_X = None\n"
-        f"{var}_y = None\n"
+        f"# ── Input: {nd_data.get('label', 'Scalar Data')} ──\n"
+        f"import pandas as pd\n"
+        f"_df_{var} = pd.read_csv(r\"{filepath}\")\n"
+        f"{var}_X = _df_{var}[{repr(features)}].values.astype(float)\n"
+        f"{var}_y = _df_{var}[{repr(labels)}].values.astype(float)\n"
+        f"{var}_feature_names = {repr(features)}\n"
+        f"{var}_label_names   = {repr(labels)}\n"
     )
 
 
@@ -171,37 +176,16 @@ def _gen_feature_engineering(nd_data: dict, var: str, up_var: str) -> str:
         )
 
     if method == "DatasetSplit":
-        tr = hp.get("train_ratio", 0.7)
-        vr = hp.get("val_ratio", 0.15)
-        te = hp.get("test_ratio", 0.15)
+        # Mirrors the pipeline: validation rows are merged into training, the
+        # test fraction is held out.
+        te = float(hp.get("test_ratio", 0.2))
         seed = hp.get("random_seed", 42)
         shuf = hp.get("shuffle", True)
-        te_frac  = round(1.0 - tr, 4)
-        val_frac = round(vr / (vr + te), 4) if (vr + te) > 0 else 0.5
         return (
-            f"# ── FE: DatasetSplit (train={tr}, val={vr}, test={te}) ──\n"
+            f"# ── FE: DatasetSplit (holdout={te}) ──\n"
             f"from sklearn.model_selection import train_test_split\n"
-            f"{var}_X_tr, {var}_X_tmp, {var}_y_tr, {var}_y_tmp = train_test_split(\n"
-            f"    {up_var}_X, {up_var}_y, test_size={te_frac}, random_state={seed}, shuffle={shuf})\n"
-            f"{var}_X_val, {var}_X_te, {var}_y_val, {var}_y_te = train_test_split(\n"
-            f"    {var}_X_tmp, {var}_y_tmp, test_size={val_frac}, random_state={seed}, shuffle={shuf})\n"
-            f"{var}_X = {var}_X_tr\n"
-            f"{var}_y = {var}_y_tr\n"
-            f"{var}_feature_names = {up_var}_feature_names\n"
-            f"{var}_label_names   = {up_var}_label_names\n"
-        )
-
-    if method == "FeatureNormalizer":
-        mode = hp.get("normalizer_mode", hp.get("mode", "standard"))
-        cls_map = {"standard": "StandardScaler", "minmax": "MinMaxScaler"}
-        cls = cls_map.get(mode, "StandardScaler")
-        imp = "from sklearn.preprocessing import " + cls
-        return (
-            f"# ── FE: FeatureNormalizer ({mode}) ──\n"
-            f"{imp}\n"
-            f"_{var}_norm = {cls}()\n"
-            f"{var}_X = _{var}_norm.fit_transform({up_var}_X)\n"
-            f"{var}_y = {up_var}_y\n"
+            f"{var}_X, {var}_X_holdout, {var}_y, {var}_y_holdout = train_test_split(\n"
+            f"    {up_var}_X, {up_var}_y, test_size={te}, random_state={seed}, shuffle={shuf})\n"
             f"{var}_feature_names = {up_var}_feature_names\n"
             f"{var}_label_names   = {up_var}_label_names\n"
         )
@@ -247,14 +231,7 @@ def _gen_feature_engineering(nd_data: dict, var: str, up_var: str) -> str:
             f"{var}_label_names   = {up_var}_label_names\n"
         )
 
-    # generic fallback
-    return (
-        f"# ── FE: {method} (pass-through – TODO implement) ──\n"
-        f"{var}_X = {up_var}_X\n"
-        f"{var}_y = {up_var}_y\n"
-        f"{var}_feature_names = {up_var}_feature_names\n"
-        f"{var}_label_names   = {up_var}_label_names\n"
-    )
+    raise ValueError(f"Code export does not support the '{method}' node.")
 
 
 def _gen_regressor(nd_data: dict, var: str, up_var: str) -> str:
@@ -301,16 +278,11 @@ def _gen_regressor(nd_data: dict, var: str, up_var: str) -> str:
         )
 
     sklearn_map = {
-        "KRR":           ("from sklearn.kernel_ridge import KernelRidge",
-                          lambda h: f"KernelRidge(alpha={h.get('alpha',1.0)}, kernel='{h.get('kernel','rbf')}')"),
-        "Polynomial":    ("from sklearn.linear_model import Ridge\nfrom sklearn.preprocessing import PolynomialFeatures\nfrom sklearn.pipeline import Pipeline",
-                          lambda h: f"Pipeline([('poly', PolynomialFeatures({h.get('degree',2)})), ('ridge', Ridge({h.get('alpha',1.0)}))])"),
-        "RandomForest":  ("from sklearn.ensemble import RandomForestRegressor",
-                          lambda h: f"RandomForestRegressor(n_estimators={h.get('n_estimators',100)}, max_depth={h.get('max_depth',None)}, random_state=42)"),
-        "GradientBoosting": ("from sklearn.ensemble import GradientBoostingRegressor",
-                             lambda h: f"GradientBoostingRegressor(n_estimators={h.get('n_estimators',100)}, learning_rate={h.get('learning_rate',0.1)}, max_depth={h.get('max_depth',3)})"),
-        "SVR":           ("from sklearn.svm import SVR",
-                          lambda h: f"SVR(C={h.get('C',1.0)}, kernel='{h.get('kernel','rbf')}')"),
+        "KRR": ("from sklearn.kernel_ridge import KernelRidge",
+                lambda h: (
+                    f"KernelRidge(alpha={h.get('alpha', 1.0)}, kernel='{h.get('kernel', 'rbf')}', "
+                    f"gamma={h.get('gamma', None)}, degree={h.get('degree', 3)})"
+                )),
     }
     if model in sklearn_map:
         imp, builder = sklearn_map[model]
@@ -323,37 +295,7 @@ def _gen_regressor(nd_data: dict, var: str, up_var: str) -> str:
             f"{var}_model.fit({up_var}_X, _{var}_yf)\n"
             f"print(f\"{model} fitting complete\")\n"
         )
-
-    return (
-        f"# ── Regressor: {model} (TODO) ──\n"
-        f"{var}_model = None  # implement {model}\n"
-    )
-
-
-def _gen_classifier(nd_data: dict, var: str, up_var: str) -> str:
-    model = nd_data.get("model", "")
-    hp    = _hp(nd_data)
-    sklearn_map = {
-        "RandomForest":     ("from sklearn.ensemble import RandomForestClassifier",
-                             lambda h: f"RandomForestClassifier(n_estimators={h.get('n_estimators',100)}, max_depth={h.get('max_depth',None)}, random_state=42)"),
-        "KNN":              ("from sklearn.neighbors import KNeighborsClassifier",
-                             lambda h: f"KNeighborsClassifier(n_neighbors={h.get('n_neighbors',5)})"),
-        "GradientBoosting": ("from sklearn.ensemble import GradientBoostingClassifier",
-                             lambda h: f"GradientBoostingClassifier(n_estimators={h.get('n_estimators',100)}, learning_rate={h.get('learning_rate',0.1)}, max_depth={h.get('max_depth',3)})"),
-        "LogisticRegression": ("from sklearn.linear_model import LogisticRegression",
-                               lambda h: f"LogisticRegression(C={h.get('C',1.0)}, max_iter=1000)"),
-    }
-    if model in sklearn_map:
-        imp, builder = sklearn_map[model]
-        return (
-            f"# ── Classifier: {model} ──\n"
-            f"import numpy as np\n"
-            f"{imp}\n"
-            f"{var}_model = {builder(hp)}\n"
-            f"{var}_model.fit({up_var}_X, {up_var}_y.ravel())\n"
-            f"print(f\"{model} fitting complete\")\n"
-        )
-    return f"# ── Classifier: {model} (TODO) ──\n{var}_model = None\n"
+    raise ValueError(f"Code export does not support the '{model}' regressor.")
 
 
 def _gen_save(var: str, label: str, output_dir: str) -> str:
@@ -368,13 +310,13 @@ def _gen_save(var: str, label: str, output_dir: str) -> str:
     )
 
 
-def _generate_classic_script(
+def _generate_script(
     subgraph_nodes: list[dict],
     all_edges: list[dict],
     exporter_node_id: str,
     output_dir: str,
 ) -> str:
-    """Generate a sequential X/y training script for classic pipelines."""
+    """Generate a sequential X/y training script."""
     active_nodes = [n for n in subgraph_nodes if n["id"] != exporter_node_id]
     active_edges = [
         e for e in all_edges
@@ -423,12 +365,7 @@ def _generate_classic_script(
             if up_var:
                 lines.append(_gen_regressor(data, var, up_var))
                 model_nodes.append(nid)
-        elif cat == "classifier":
-            if up_var:
-                lines.append(_gen_classifier(data, var, up_var))
-                model_nodes.append(nid)
-        elif cat in ("validator", "inference", "postprocessing", "hp_tuner",
-                     "code_exporter"):
+        elif cat in ("validator", "postprocessing", "hp_tuner", "code_exporter"):
             pass  # not exported
         else:
             lines.append(f"# Node '{data.get('label', cat)}' ({cat}) – skipped\n")
@@ -471,10 +408,11 @@ def generate_train_script(
     """
     reg_node = _find_connected_regressor(nodes, edges, exporter_node_id)
     if reg_node is None:
-        return _generate_classic_script(nodes, edges, exporter_node_id, output_dir)
+        raise ValueError("Connect a trained regressor (MLP or KRR) to the Code Exporter.")
 
     subgraph = _collect_upstream(nodes, edges, reg_node["id"])
-    return _generate_classic_script(
+    _check_exportable(subgraph)
+    return _generate_script(
         subgraph + [{"id": exporter_node_id, "data": {"category": "code_exporter"}}],
         edges,
         exporter_node_id,

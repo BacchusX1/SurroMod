@@ -1,162 +1,101 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import useStore from '../store';
+import Icon from './Icon';
 
-// ─── SSE connection hook ────────────────────────────────────────────────────
-
+/** Subscribe to the backend log stream (SSE) and reconnect on failure. */
 function useLogStream() {
   const addLogMessage = useStore((s) => s.addLogMessage);
-
   useEffect(() => {
-    let eventSource: EventSource | null = null;
-    let retryTimeout: ReturnType<typeof setTimeout> | null = null;
-
-    function connect() {
-      eventSource = new EventSource('/api/logs/stream');
-
-      eventSource.onmessage = (event) => {
-        addLogMessage(event.data);
+    let source: EventSource | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const connect = () => {
+      source = new EventSource('/api/logs/stream');
+      source.onmessage = (e) => addLogMessage(e.data);
+      source.onerror = () => {
+        source?.close();
+        source = null;
+        retry = setTimeout(connect, 3000);
       };
-
-      eventSource.onerror = () => {
-        // Auto-reconnect after 3 seconds
-        eventSource?.close();
-        eventSource = null;
-        retryTimeout = setTimeout(connect, 3000);
-      };
-    }
-
+    };
     connect();
-
     return () => {
-      eventSource?.close();
-      if (retryTimeout) clearTimeout(retryTimeout);
+      source?.close();
+      if (retry) clearTimeout(retry);
     };
   }, [addLogMessage]);
 }
 
-// ─── Output Panel Component ─────────────────────────────────────────────────
+const levelClass = (line: string) =>
+  line.includes('ERROR') ? ' log__line--error'
+    : line.includes('WARNING') ? ' log__line--warn'
+      : line.includes('DEBUG') ? ' log__line--debug' : '';
 
 export default function OutputPanel() {
-  const {
-    outputPanelOpen,
-    outputPanelHeight,
-    logMessages,
-    toggleOutputPanel,
-    setOutputPanelHeight,
-    clearLogs,
-  } = useStore();
-
+  const open = useStore((s) => s.outputPanelOpen);
+  const height = useStore((s) => s.outputPanelHeight);
+  const messages = useStore((s) => s.logMessages);
+  const running = useStore((s) => s.pipelineRunning);
+  const { toggleOutputPanel, setOutputPanelHeight, clearLogs } = useStore.getState();
   useLogStream();
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const isResizing = useRef(false);
-  const autoScroll = useRef(true);
+  const stick = useRef(true);
 
-  // Auto-scroll to bottom when new messages arrive (if user hasn't scrolled up)
   useEffect(() => {
-    if (autoScroll.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [logMessages]);
+    if (open && stick.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [messages, open]);
 
-  // Track whether user has scrolled away from bottom
-  const handleScroll = useCallback(() => {
-    if (!scrollRef.current) return;
-    const el = scrollRef.current;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-    autoScroll.current = atBottom;
-  }, []);
-
-  // Resize handle (drag to resize vertically)
-  const onResizeMouseDown = useCallback(
-    (e: React.MouseEvent) => {
+  const onResizeStart = useCallback(
+    (e: React.PointerEvent) => {
       e.preventDefault();
-      isResizing.current = true;
-
       const startY = e.clientY;
-      const startHeight = outputPanelHeight;
-
-      const onMouseMove = (ev: MouseEvent) => {
-        if (!isResizing.current) return;
-        const delta = startY - ev.clientY;
-        setOutputPanelHeight(startHeight + delta);
+      const onMove = (ev: PointerEvent) => setOutputPanelHeight(height + (startY - ev.clientY));
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        document.body.classList.remove('is-resizing-y');
       };
-
-      const onMouseUp = () => {
-        isResizing.current = false;
-        document.removeEventListener('mousemove', onMouseMove);
-        document.removeEventListener('mouseup', onMouseUp);
-        document.body.style.cursor = '';
-        document.body.style.userSelect = '';
-      };
-
-      document.addEventListener('mousemove', onMouseMove);
-      document.addEventListener('mouseup', onMouseUp);
-      document.body.style.cursor = 'row-resize';
-      document.body.style.userSelect = 'none';
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      document.body.classList.add('is-resizing-y');
     },
-    [outputPanelHeight, setOutputPanelHeight],
+    [height, setOutputPanelHeight],
   );
 
-  // Colorize log levels
-  const colorize = (line: string): string => {
-    if (line.includes('ERROR')) return 'output-panel__line--error';
-    if (line.includes('WARNING')) return 'output-panel__line--warning';
-    if (line.includes('DEBUG')) return 'output-panel__line--debug';
-    return '';
-  };
-
   return (
-    <div className="output-panel-wrapper">
-      {/* Toggle bar (always visible) */}
-      <div className="output-panel__toggle-bar" onClick={toggleOutputPanel}>
-        <span className="output-panel__toggle-icon">
-          {outputPanelOpen ? '▼' : '▲'}
-        </span>
-        <span className="output-panel__toggle-label">Output</span>
-        <span className="output-panel__toggle-count">
-          {logMessages.length > 0 && `(${logMessages.length})`}
-        </span>
-        <span className="output-panel__toggle-spacer" />
-        {outputPanelOpen && (
-          <button
-            className="output-panel__clear-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              clearLogs();
-            }}
-            title="Clear output"
-          >
-            🗑
+    <section className={`log${open ? ' log--open' : ''}`} aria-label="Backend output">
+      {open && <div className="log__resize" onPointerDown={onResizeStart} role="separator" aria-orientation="horizontal" aria-label="Resize output panel" />}
+      <div className="log__bar">
+        <button className="log__toggle" onClick={toggleOutputPanel} aria-expanded={open}>
+          <Icon name={open ? 'chevronDown' : 'chevronUp'} size={14} />
+          <Icon name="terminal" size={14} />
+          Output
+          {messages.length > 0 && <span className="pill">{messages.length}</span>}
+          {running && <span className="log__live"><span className="pnode__dot" />live</span>}
+        </button>
+        {open && messages.length > 0 && (
+          <button className="icon-btn icon-btn--sm" onClick={clearLogs} aria-label="Clear output" title="Clear output">
+            <Icon name="trash" size={13} />
           </button>
         )}
       </div>
-
-      {/* Expandable panel */}
-      {outputPanelOpen && (
-        <>
-          <div className="output-panel__resize-handle" onMouseDown={onResizeMouseDown} />
-
-          <div
-            className="output-panel__body"
-            style={{ height: outputPanelHeight }}
-            ref={scrollRef}
-            onScroll={handleScroll}
-          >
-            {logMessages.length === 0 ? (
-              <div className="output-panel__empty">
-                No output yet. Run a pipeline to see backend logs here.
-              </div>
-            ) : (
-              logMessages.map((msg, i) => (
-                <div key={i} className={`output-panel__line ${colorize(msg)}`}>
-                  {msg}
-                </div>
-              ))
-            )}
-          </div>
-        </>
+      {open && (
+        <div
+          className="log__body"
+          style={{ height }}
+          ref={scrollRef}
+          onScroll={() => {
+            const el = scrollRef.current!;
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+          }}
+        >
+          {messages.length === 0 ? (
+            <p className="log__empty">No output yet. Run a pipeline to stream backend logs here.</p>
+          ) : (
+            messages.map((m, i) => <div key={i} className={`log__line${levelClass(m)}`}>{m}</div>)
+          )}
+        </div>
       )}
-    </div>
+    </section>
   );
 }

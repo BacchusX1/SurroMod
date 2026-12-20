@@ -232,6 +232,9 @@ def start_dev_server(npm: str) -> None:
         "--port", str(backend_port),
         "--reload",
         "--reload-dir", "src/backend",
+        # The log stream (SSE) never closes on its own; without a timeout a
+        # code reload would wait for the browser tab forever.
+        "--timeout-graceful-shutdown", "3",
     ]
     print(f"  → Backend: {' '.join(backend_cmd)}")
     # Don't pipe stdout/stderr — let backend logs flow directly to the

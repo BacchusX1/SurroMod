@@ -9,26 +9,15 @@
  */
 import { useMemo } from 'react';
 import Plot from 'react-plotly.js';
-import type { HPTuningIterationResult, HPTuneParam } from '../types';
+import useStore from '../../store';
+import type { HPTuningIterationResult, HPTuneParam } from '../../types';
+import { SERIES, baseLayout, plotColors, plotConfig } from './plotTheme';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 /** Filter out penalty / failed iterations (extreme sentinel values). */
 function validIterations(history: HPTuningIterationResult[]): HPTuningIterationResult[] {
   return history.filter((h) => Math.abs(h.score) < 1e9);
-}
-
-/** Common dark-theme layout defaults for Plotly. */
-function baseDarkLayout(title: string, extra: Partial<Plotly.Layout> = {}): Partial<Plotly.Layout> {
-  return {
-    title: { text: title, font: { size: 13, color: '#e2e8f0' } },
-    paper_bgcolor: 'transparent',
-    plot_bgcolor: 'rgba(30,30,40,0.55)',
-    font: { color: '#cbd5e1', size: 11 },
-    margin: { l: 52, r: 20, t: 36, b: 44 },
-    legend: { font: { size: 10 }, bgcolor: 'rgba(0,0,0,0)' },
-    ...extra,
-  };
 }
 
 // ─── PCA (minimal, no deps) ────────────────────────────────────────────────
@@ -122,8 +111,10 @@ interface Props {
 }
 
 export default function HPTunerAnalytics({ history, tunableParams, scoringMetric }: Props) {
+  const theme = useStore((s) => s.theme);
   const valid = useMemo(() => validIterations(history), [history]);
-  const metricLabel = scoringMetric.toUpperCase();
+  const metricLabel = scoringMetric === 'r2' ? 'R²' : scoringMetric.toUpperCase();
+  const maximize = scoringMetric === 'r2';
   const hasHoldout = valid.some((h) => h.holdout_score != null);
   const hasNParams = valid.some((h) => h.n_params != null);
 
@@ -150,7 +141,7 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
         y: yTrain,
         mode: 'markers',
         name: 'Train',
-        marker: { color: '#6366f1', size: 7 },
+        marker: { color: SERIES.primary, size: 7 },
         type: 'scatter',
       },
     ];
@@ -160,18 +151,18 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
         y: yHoldout as number[],
         mode: 'markers',
         name: 'Holdout',
-        marker: { color: '#f59e0b', size: 7 },
+        marker: { color: SERIES.secondary, size: 7 },
         type: 'scatter',
       });
     }
     return {
       data: traces,
-      layout: baseDarkLayout(`${metricLabel} vs Model Parameters`, {
-        xaxis: { title: { text: 'Total Parameters' }, color: '#94a3b8' },
-        yaxis: { title: { text: metricLabel }, color: '#94a3b8' },
+      layout: baseLayout(theme, `${metricLabel} vs Model Parameters`, {
+        xaxis: { title: { text: 'Total Parameters' } },
+        yaxis: { title: { text: metricLabel } },
       }),
     };
-  }, [valid, hasNParams, hasHoldout, metricLabel]);
+  }, [valid, hasNParams, hasHoldout, metricLabel, theme]);
 
   // ── Plot 2: Metric over Iteration ───────────────────────────────────────
   const iterPlot = useMemo(() => {
@@ -181,8 +172,11 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
 
     // Running best
     const runningBestTrain: number[] = [];
-    let bestSoFar = -Infinity;
-    for (const v of yTrain) { bestSoFar = Math.max(bestSoFar, v); runningBestTrain.push(bestSoFar); }
+    let bestSoFar = maximize ? -Infinity : Infinity;
+    for (const v of yTrain) {
+      bestSoFar = maximize ? Math.max(bestSoFar, v) : Math.min(bestSoFar, v);
+      runningBestTrain.push(bestSoFar);
+    }
 
     const traces: Plotly.Data[] = [
       {
@@ -190,7 +184,7 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
         y: yTrain,
         mode: 'lines+markers',
         name: 'Train',
-        line: { color: '#6366f1', width: 1.5 },
+        line: { color: SERIES.primary, width: 1.5 },
         marker: { size: 4 },
         type: 'scatter',
       },
@@ -199,7 +193,7 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
         y: runningBestTrain,
         mode: 'lines',
         name: 'Best (train)',
-        line: { color: '#6366f1', width: 2, dash: 'dash' },
+        line: { color: SERIES.primary, width: 2, dash: 'dash' },
         type: 'scatter',
       },
     ];
@@ -209,19 +203,19 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
         y: yHoldout as number[],
         mode: 'lines+markers',
         name: 'Holdout',
-        line: { color: '#f59e0b', width: 1.5 },
+        line: { color: SERIES.secondary, width: 1.5 },
         marker: { size: 4 },
         type: 'scatter',
       });
     }
     return {
       data: traces,
-      layout: baseDarkLayout(`${metricLabel} over Iteration`, {
-        xaxis: { title: { text: 'Iteration' }, color: '#94a3b8' },
-        yaxis: { title: { text: metricLabel }, color: '#94a3b8' },
+      layout: baseLayout(theme, `${metricLabel} over Iteration`, {
+        xaxis: { title: { text: 'Iteration' } },
+        yaxis: { title: { text: metricLabel } },
       }),
     };
-  }, [valid, hasHoldout, metricLabel]);
+  }, [valid, hasHoldout, metricLabel, maximize, theme]);
 
   // ── Plot 3: Metric vs each numeric HP ───────────────────────────────────
   const perHPPlots = useMemo(() => {
@@ -236,7 +230,7 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
           y: yTrain,
           mode: 'markers',
           name: 'Train',
-          marker: { color: '#6366f1', size: 6, opacity: 0.75 },
+          marker: { color: SERIES.primary, size: 6, opacity: 0.75 },
           type: 'scatter',
         },
       ];
@@ -246,21 +240,21 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
           y: yHoldout as number[],
           mode: 'markers',
           name: 'Holdout',
-          marker: { color: '#f59e0b', size: 6, opacity: 0.75 },
+          marker: { color: SERIES.secondary, size: 6, opacity: 0.75 },
           type: 'scatter',
         });
       }
       return {
         key,
         data: traces,
-        layout: baseDarkLayout(`${metricLabel} vs ${key.replace(/_/g, ' ')}`, {
-          xaxis: { title: { text: key.replace(/_/g, ' ') }, color: '#94a3b8' },
-          yaxis: { title: { text: metricLabel }, color: '#94a3b8' },
+        layout: baseLayout(theme, `${metricLabel} vs ${key.replace(/_/g, ' ')}`, {
+          xaxis: { title: { text: key.replace(/_/g, ' ') } },
+          yaxis: { title: { text: metricLabel } },
           showlegend: false,
         }),
       };
     });
-  }, [valid, numericKeys, hasHoldout, metricLabel]);
+  }, [valid, numericKeys, hasHoldout, metricLabel, theme]);
 
   // ── Plot 4: 3D surface – PCA of numeric HPs → metric ───────────────────
   const pcaPlot = useMemo(() => {
@@ -274,6 +268,7 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
 
     const pca = pcaProject(matrix);
     if (!pca) return null;
+    const c = plotColors(theme);
 
     const pc1 = pca.projected.map((p) => p[0]);
     const pc2 = pca.projected.map((p) => p[1]);
@@ -328,38 +323,31 @@ export default function HPTunerAnalytics({ history, tunableParams, scoringMetric
         z: scores,
         mode: 'markers',
         name: 'Observations',
-        marker: { size: 3, color: '#f59e0b', opacity: 0.9 },
+        marker: { size: 3, color: SERIES.secondary, opacity: 0.9 },
       } as any,
     ];
 
     return {
       data: traces,
       layout: {
-        ...baseDarkLayout(`${metricLabel} over PCA HP Space`, {
+        ...baseLayout(theme, `${metricLabel} over PCA HP Space`, {
           margin: { l: 0, r: 0, t: 36, b: 0 },
           showlegend: false,
         }),
         scene: {
-          xaxis: { title: { text: pca.pc1Label }, color: '#94a3b8', gridcolor: 'rgba(100,100,120,0.3)' },
-          yaxis: { title: { text: pca.pc2Label }, color: '#94a3b8', gridcolor: 'rgba(100,100,120,0.3)' },
-          zaxis: { title: { text: metricLabel }, color: '#94a3b8', gridcolor: 'rgba(100,100,120,0.3)' },
-          bgcolor: 'rgba(30,30,40,0.55)',
+          xaxis: { title: { text: pca.pc1Label }, color: c.muted, gridcolor: c.grid },
+          yaxis: { title: { text: pca.pc2Label }, color: c.muted, gridcolor: c.grid },
+          zaxis: { title: { text: metricLabel }, color: c.muted, gridcolor: c.grid },
+          bgcolor: c.plot,
         },
       } as any,
     };
-  }, [valid, numericKeys, metricLabel]);
+  }, [valid, numericKeys, metricLabel, theme]);
 
   // ── Render ──────────────────────────────────────────────────────────────
   if (valid.length === 0) {
-    return <p className="inspector__empty-tab">No valid iterations to analyse.</p>;
+    return <p className="muted">No valid iterations to analyse.</p>;
   }
-
-  const plotConfig: Partial<Plotly.Config> = {
-    displayModeBar: true,
-    displaylogo: false,
-    responsive: true,
-    modeBarButtonsToRemove: ['sendDataToCloud', 'lasso2d', 'select2d'] as any[],
-  };
 
   return (
     <div className="hp-analytics">

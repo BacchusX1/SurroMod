@@ -147,7 +147,6 @@ class MLPRegressor(ModelBase):
     model_name = "MLP"
     model_category = "regressor"
     model_type = "MLP"
-    is_differentiable = True
 
     # ── Hyperparameter schema ────────────────────────────────────────────────
 

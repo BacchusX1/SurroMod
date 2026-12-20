@@ -25,7 +25,6 @@ residuals to the shared core.
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -62,32 +61,6 @@ def _split_info(info: torch.Tensor):
         info[..., ACC_S],
     )
 
-
-def build_node_info_np(
-    features_raw: np.ndarray,
-    pos: np.ndarray,
-    dt: float,
-) -> np.ndarray:
-    from ..core import (
-        V_T4_CH_START, WALL_DIST_CH, VORT_CH_START, Q_CRIT_CH, STRAIN_MAG_CH,
-    )
-
-    v_t4 = features_raw[:, V_T4_CH_START:V_T4_CH_START + 3]
-    wd = features_raw[:, WALL_DIST_CH:WALL_DIST_CH + 1]
-    speed = np.linalg.norm(v_t4, axis=1, keepdims=True).astype(np.float32)
-    vort = features_raw[:, VORT_CH_START:VORT_CH_START + 3]
-    q = features_raw[:, Q_CRIT_CH:Q_CRIT_CH + 1]
-    strain = features_raw[:, STRAIN_MAG_CH:STRAIN_MAG_CH + 1]
-    delta3 = features_raw[:, 6:9]
-    delta4 = features_raw[:, 9:12]
-    accel = ((delta4 - delta3) / dt).astype(np.float32)
-
-    info = np.concatenate(
-        [pos.astype(np.float32), v_t4, wd, speed, vort, q, strain, accel],
-        axis=1,
-    ).astype(np.float32)
-    assert info.shape[1] == NODE_INFO_DIM, info.shape
-    return info
 
 
 def _build_node_info_tensor(
@@ -260,56 +233,6 @@ class TemporalNodeEncoderV4(nn.Module):
 
 _SENTINEL = 1e30
 
-
-def select_directional_second_hop_np(
-    node_info: np.ndarray,
-    first_hop_idx: np.ndarray,
-    nbrs_pool: np.ndarray,
-    k2: int,
-    direction: str,
-) -> np.ndarray:
-    """Select second-hop neighbours from the kNN pool for each first-hop node."""
-    flat_idx = np.asarray(first_hop_idx, dtype=np.int64).reshape(-1)
-    cand = nbrs_pool[flat_idx]
-    if k2 > cand.shape[1]:
-        raise ValueError(f"k2={k2} exceeds candidate pool size {cand.shape[1]}")
-    iso = cand[:, :k2].copy()
-    if direction == "iso":
-        return iso.reshape(*first_hop_idx.shape, k2)
-
-    centre = node_info[flat_idx]
-    centre_pos = centre[:, POS_S]
-    centre_v = centre[:, V_T4_S]
-    speed = np.linalg.norm(centre_v, axis=1)
-    stagnation = speed < 1e-6
-    v_hat = np.zeros_like(centre_v)
-    moving = ~stagnation
-    v_hat[moving] = centre_v[moving] / speed[moving, None]
-
-    cand_pos = node_info[cand][:, :, POS_S]
-    dp = cand_pos - centre_pos[:, None, :]
-    dist = np.linalg.norm(dp, axis=-1)
-    proj = np.einsum("mki,mi->mk", dp, v_hat)
-
-    if direction == "up":
-        masked = np.where(proj < 0.0, dist, _SENTINEL)
-    elif direction == "down":
-        masked = np.where(proj > 0.0, dist, _SENTINEL)
-    else:
-        raise ValueError(f"Unknown direction: {direction}")
-
-    order = np.argpartition(masked, kth=k2 - 1, axis=1)[:, :k2]
-    sel_dist = np.take_along_axis(masked, order, axis=1)
-    sort_idx = np.argsort(sel_dist, axis=1)
-    order = np.take_along_axis(order, sort_idx, axis=1)
-    sel_dist = np.take_along_axis(sel_dist, sort_idx, axis=1)
-    out = np.take_along_axis(cand, order, axis=1)
-    invalid = sel_dist[:, -1] >= _SENTINEL
-    if invalid.any():
-        out[invalid] = iso[invalid]
-    if stagnation.any():
-        out[stagnation] = iso[stagnation]
-    return out.reshape(*first_hop_idx.shape, k2)
 
 
 def select_directional_second_hop_torch(
@@ -751,100 +674,6 @@ class FiniteGraphInferenceWrapperV4(nn.Module):
                 packed["up"][0], packed["up"][1], packed["up"][2], packed["up"][3],
                 packed["down"][0], packed["down"][1], packed["down"][2], packed["down"][3],
             )
-            out_all[nids] = pred
+            out_all[nids] = pred.to(out_all.dtype)
 
         return out_all.permute(1, 0, 2)
-
-
-# ---------------------------------------------------------------------------
-# Competition submission adapter.
-# ---------------------------------------------------------------------------
-
-
-class GRAMSubmissionWrapperV4(nn.Module):
-    CKPT_FILENAME = "finite_graph_v4.pt"
-
-    def __init__(self):
-        super().__init__()
-        ckpt_path = Path(__file__).resolve().parent / self.CKPT_FILENAME
-        if not ckpt_path.exists():
-            ckpt_path = (
-                Path(__file__).resolve().parent.parent
-                / "checkpoints" / self.CKPT_FILENAME
-            )
-        if not ckpt_path.exists():
-            raise FileNotFoundError(
-                f"Cannot find checkpoint '{self.CKPT_FILENAME}' in "
-                f"{Path(__file__).resolve().parent} or checkpoints/"
-            )
-
-        ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-        cfg = ckpt.get("model_config", {})
-        self.inner = FiniteGraphModelV4(**cfg)
-        self.inner.load_state_dict(ckpt["state_dict"])
-        self.inner.eval()
-
-        s = ckpt["stats"]
-        self.register_buffer("feat_mean", s["feat_mean"])
-        self.register_buffer("feat_std", s["feat_std"])
-        self.register_buffer("resid_mean", s["resid_mean"])
-        self.register_buffer("resid_std", s["resid_std"])
-
-    @torch.no_grad()
-    def forward(
-        self,
-        t: torch.Tensor,
-        pos: torch.Tensor,
-        idcs_airfoil: list[torch.Tensor],
-        velocity_in: torch.Tensor,
-    ) -> torch.Tensor:
-        outs = []
-        device = pos.device
-        for batch_idx in range(pos.shape[0]):
-            outs.append(self._predict_single(
-                pos[batch_idx], idcs_airfoil[batch_idx], velocity_in[batch_idx], device,
-            ))
-        return torch.stack(outs, dim=0)
-
-    def _predict_single(
-        self,
-        pos: torch.Tensor,
-        idcs_airfoil: torch.Tensor,
-        velocity_in: torch.Tensor,
-        device: torch.device,
-    ) -> torch.Tensor:
-        from .. import core
-
-        n_pts = pos.shape[0]
-        pos_np = pos.cpu().numpy().astype(np.float32)
-        vin_np = velocity_in.cpu().numpy().astype(np.float32)
-        idcs_np = idcs_airfoil.cpu().numpy()
-
-        data = {
-            "pos": pos_np,
-            "velocity_in": vin_np,
-            "idcs_airfoil": idcs_np,
-        }
-        sim_id = f"_competition_{hash(pos_np.tobytes()) % (10**8)}"
-        features_np = core.build_features(data, sim_id)
-        features = torch.from_numpy(features_np).to(device)
-
-        fm = self.feat_mean.to(device)
-        fs = self.feat_std.to(device)
-        features_norm = (features - fm) / fs
-
-        wrapper = FiniteGraphInferenceWrapperV4(self.inner, k_pool=128, inference_batch=768)
-        wrapper.set_stats(fm, fs)
-        wrapper.to(device)
-
-        out_norm = wrapper(features_norm, pos.to(device))
-        rm = self.resid_mean.to(device)
-        rs = self.resid_std.to(device)
-        residuals = out_norm * rs + rm
-
-        v_t4 = velocity_in[4].to(device)
-        v_out = residuals + v_t4.unsqueeze(0)
-        airfoil_mask = torch.zeros(n_pts, dtype=torch.bool, device=device)
-        airfoil_mask[idcs_airfoil.to(device)] = True
-        v_out[:, airfoil_mask, :] = 0.0
-        return v_out

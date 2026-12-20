@@ -1,11 +1,7 @@
 """
 HP Tuner
 ========
-Hyperparameter tuning utilities for SurroMod predictors.
-
-This package provides three strategies:
-
-- **GridSearch**        – exhaustive grid search over discrete parameter grids
-- **AgentBased**        – agent / RL-driven exploration of the HP space
-- **OptimiserBased**    – black-box optimisation (TPE, CMA-ES, Bayesian, …)
+Agent-based hyperparameter tuning for SurroMod predictors: a local LLM
+proposes configurations, the pipeline evaluates them, and the history is
+fed back to the agent.
 """

@@ -20,7 +20,6 @@ chain — see ``pipeline_executor._build_executor``.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -85,8 +84,6 @@ class FiniteGraphV4:
         if seed is not None:
             merged["seed"] = int(seed)
         self._hp = merged
-        self._is_trained = False
-        self._inner = None  # FiniteGraphModelV4 instance, set after train
 
     def execute(self, inputs: dict[str, Any]) -> dict[str, Any]:
         import torch
@@ -148,9 +145,6 @@ class FiniteGraphV4:
         wrapper.set_stats(loaded_stats.feat_mean, loaded_stats.feat_std)
         test_metrics = fg_core.evaluate(wrapper, test_chunks, loaded_stats, device)
 
-        self._inner = model
-        self._is_trained = True
-
         logger.info(
             "FiniteGraphV4: test rel_l2=%.4f mae=%.3f mse=%.3f",
             test_metrics["rel_l2"], test_metrics["mae"], test_metrics["mse"],
@@ -159,9 +153,24 @@ class FiniteGraphV4:
         return {
             **inputs,
             "model_artifact": wrapper,
-            "model_inner": model,
             "stats": loaded_stats,
             "metrics": test_metrics,
             "training_history": history,
             "ckpt_path": str(ckpt_path),
+        }
+
+    @staticmethod
+    def summarize(out: dict[str, Any]) -> dict[str, Any]:
+        """JSON-safe result for the frontend: test metrics + loss curves."""
+        history = out.get("training_history") or {}
+        val = history.get("val") or []
+        return {
+            "metrics": out.get("metrics"),
+            "is_trained": True,
+            "training_history": {
+                "train_loss": [float(v) for v in history.get("train_loss", [])],
+                "val_rel_l2": [
+                    float(m["rel_l2"]) if m and "rel_l2" in m else None for m in val
+                ],
+            },
         }

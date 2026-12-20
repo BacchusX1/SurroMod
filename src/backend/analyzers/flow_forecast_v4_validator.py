@@ -6,9 +6,9 @@ Lightweight validator that re-evaluates a trained
 ``DatasetSplit`` and reports the canonical ``rel_l2`` / ``mae`` / ``mse``
 metrics.
 
-If the upstream regressor already exposes ``metrics`` (the regressor's own
-test evaluation), they are forwarded under ``metric_table`` for backward
-compatibility with downstream postprocessing nodes.
+If the upstream regressor already exposes ``metrics`` (its own test-split
+evaluation) they are reused; otherwise the model is re-evaluated. Upstream
+outputs are forwarded so postprocessing nodes can be chained after it.
 """
 
 from __future__ import annotations
@@ -76,3 +76,8 @@ class FlowForecastV4Validator:
                 "n_test_chunks": len(test_chunks) if test_chunks else 0,
             },
         }
+
+    @staticmethod
+    def summarize(out: dict[str, Any]) -> dict[str, Any]:
+        """JSON-safe result for the frontend."""
+        return {"metrics": out["metric_table"], **out["validator_meta"]}

@@ -6,8 +6,8 @@ Self-contained subpackage adopted from the standalone v2 development tree:
   no-slip BC, training/evaluation/prediction loops, ``Stats`` dataclass.
 * :mod:`postprocess` — slice video rendering and model loading.
 * :mod:`graph_ops` — kNN pool + directional neighbour-set construction.
-* :mod:`models.finite_graph_v4` — :class:`FiniteGraphModelV4` and the inference
-  / submission wrappers.
+* :mod:`models.finite_graph_v4` — :class:`FiniteGraphModelV4` and its inference
+  wrapper.
 
 Pipeline-facing wrappers (digester, regressor, validator, postprocessing nodes)
 live in their usual SurroMod locations and import from here.

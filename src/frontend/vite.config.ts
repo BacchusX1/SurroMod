@@ -3,6 +3,10 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    // Plotly is a single ~5 MB module; it is lazy-loaded with the chart views.
+    chunkSizeWarningLimit: 5500,
+  },
   server: {
     port: 5173,
     open: true,

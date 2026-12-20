@@ -1,164 +1,141 @@
 /**
- * api.ts – backend communication helpers.
+ * api.ts – every call to the FastAPI backend lives here.
+ * All helpers resolve to `{ ok: false, error }` instead of throwing on
+ * network / HTTP / parse failures, so callers only branch on `ok`.
  */
 
-import type { SurroNode, SurroEdge } from './types';
+import type { HPTuningIterationResult, NodeResult } from './types';
 
-const API_BASE = 'http://localhost:8000';
-
-/** (stub) Submit the current pipeline to the backend for execution */
-export async function submitPipeline(
-  _nodes: SurroNode[],
-  _edges: SurroEdge[],
-): Promise<{ status: string }> {
-  console.log('[api] submitPipeline – no backend connected yet', API_BASE);
-  return { status: 'offline' };
+export interface ApiError {
+  ok: false;
+  error: string;
 }
 
-/** (stub) Load a saved pipeline from the backend */
-export async function loadPipeline(
-  _id: string,
-): Promise<{ nodes: SurroNode[]; edges: SurroEdge[] } | null> {
-  console.log('[api] loadPipeline – no backend connected yet');
-  return null;
+type ApiResult<T> = ({ ok: true } & T) | ApiError;
+
+async function request<T>(url: string, init?: RequestInit): Promise<ApiResult<T>> {
+  let res: Response;
+  try {
+    res = await fetch(url, init);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    return { ok: false, error: 'Cannot reach the backend — is the server running?' };
+  }
+  try {
+    const body = await res.json();
+    if (body && body.ok === false) return { ok: false, error: body.error ?? `HTTP ${res.status}` };
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return { ok: true, ...body };
+  } catch {
+    return { ok: false, error: `Invalid response from backend (HTTP ${res.status}). See the Output panel.` };
+  }
 }
 
-// ─── File upload ────────────────────────────────────────────────────────────
+const postJson = (body: unknown, signal?: AbortSignal): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+  signal,
+});
 
-export interface UploadResult {
-  ok: boolean;
-  fileId?: string;
-  originalName?: string;
-  columns?: string[];
-  structure?: DataStructure;
-  error?: string;
-}
+const postFile = (file: File): RequestInit => {
+  const form = new FormData();
+  form.append('file', file);
+  return { method: 'POST', body: form };
+};
 
-/** Structure returned by the /api/data/structure endpoint */
-export interface DatasetInfo {
-  shape: number[];
-  dtype: string;
-}
-
-export interface GroupInfo {
-  datasets: Record<string, DatasetInfo>;
-}
+// ─── Data files ─────────────────────────────────────────────────────────────
 
 export interface DataStructure {
   format: 'csv' | 'h5';
-  /** CSV-only: column names */
+  /** CSV: column names */
   columns?: string[];
-  /** H5-only: group → datasets map */
-  groups?: Record<string, GroupInfo>;
+  /** HDF5: group path → datasets */
+  groups?: Record<string, { datasets: Record<string, { shape: number[]; dtype: string }> }>;
 }
 
-export interface StructureResult {
-  ok: boolean;
-  structure?: DataStructure;
-  error?: string;
+/** Flatten a file structure into the selectable column / dataset names. */
+export function structureColumns(struct: DataStructure | undefined): string[] {
+  if (!struct) return [];
+  if (struct.format === 'csv') return struct.columns ?? [];
+  const out: string[] = [];
+  for (const [grp, info] of Object.entries(struct.groups ?? {})) {
+    for (const ds of Object.keys(info.datasets ?? {})) out.push(grp === '/' ? `/${ds}` : `${grp}/${ds}`);
+  }
+  return out;
 }
 
-/**
- * Fetch the structure (columns / datasets) of an uploaded data file.
- * Works for both CSV and HDF5 files.
- */
-export async function fetchStructure(source: string): Promise<StructureResult> {
-  const res = await fetch('/api/data/structure', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: source }),
-  });
-  return res.json();
+export const uploadFile = (file: File) =>
+  request<{ fileId: string; originalName?: string; columns?: string[]; structure?: DataStructure }>(
+    '/api/upload',
+    postFile(file),
+  );
+
+export const fetchStructure = (source: string) =>
+  request<{ structure: DataStructure }>('/api/data/structure', postJson({ path: source }));
+
+// ─── Workflows ──────────────────────────────────────────────────────────────
+
+export interface SerializedNode {
+  id: string;
+  type?: string;
+  position?: { x: number; y: number };
+  data: Record<string, unknown>;
 }
 
-/**
- * Upload a data file (e.g. CSV) to the backend.
- * Returns the upload ID and detected column names.
- */
-export async function uploadFile(file: File): Promise<UploadResult> {
-  const formData = new FormData();
-  formData.append('file', file);
-
-  const res = await fetch('/api/upload', {
-    method: 'POST',
-    body: formData,
-  });
-
-  return res.json();
+export interface SerializedEdge {
+  id?: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
 }
 
-// ─── Workflow save / load ───────────────────────────────────────────────────
+export const saveWorkflow = (name: string, nodes: SerializedNode[], edges: SerializedEdge[]) =>
+  request<{ fileId: string }>('/api/workflow/save', postJson({ name, nodes, edges }));
 
-export interface WorkflowSaveResult {
-  ok: boolean;
-  fileId?: string;
-  path?: string;
-  error?: string;
+export async function downloadWorkflow(fileId: string): Promise<Blob | null> {
+  try {
+    const res = await fetch(`/api/workflow/download/${encodeURIComponent(fileId)}`);
+    return res.ok ? await res.blob() : null;
+  } catch {
+    return null;
+  }
 }
 
-/**
- * Save the current workflow (nodes, edges, name) to the backend as a pickle.
- * Data files referenced by Input nodes are bundled automatically.
- */
-export async function saveWorkflow(
-  name: string,
-  nodes: { id: string; type?: string; data: Record<string, unknown> }[],
-  edges: { source: string; target: string }[],
-): Promise<WorkflowSaveResult> {
-  const res = await fetch('/api/workflow/save', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, nodes, edges }),
-  });
-  return res.json();
-}
+export const loadWorkflowFile = (file: File) =>
+  request<{ name?: string; nodes: SerializedNode[]; edges: SerializedEdge[] }>('/api/workflow/load', postFile(file));
 
-/**
- * Download a saved workflow pickle by file ID.
- * Returns a Blob the caller can save with a file-save dialog.
- */
-export async function downloadWorkflow(fileId: string): Promise<Blob> {
-  const res = await fetch(`/api/workflow/download/${encodeURIComponent(fileId)}`);
-  return res.blob();
-}
+// ─── Pipeline ───────────────────────────────────────────────────────────────
 
-export interface WorkflowLoadResult {
-  ok: boolean;
-  name?: string;
-  nodes?: { id: string; type?: string; data: Record<string, unknown> }[];
-  edges?: { source: string; target: string }[];
-  error?: string;
-}
+export const startPipeline = (
+  payload: { nodes: SerializedNode[]; edges: SerializedEdge[]; seed: number | null },
+  signal: AbortSignal,
+) => request<{ job_id: string }>('/api/pipeline/run', postJson(payload, signal));
 
-/**
- * Upload a workflow pickle file and restore it.
- */
-export async function loadWorkflowFile(file: File): Promise<WorkflowLoadResult> {
-  const formData = new FormData();
-  formData.append('file', file);
+export type PollResult =
+  | { status: 'running' }
+  | { status: 'cancelled' }
+  | { status: 'error'; error: string }
+  | { status: 'done'; node_results: Record<string, NodeResult>; elapsed_s: number };
 
-  const res = await fetch('/api/workflow/load', {
-    method: 'POST',
-    body: formData,
-  });
-  return res.json();
-}
+export const pollPipeline = (jobId: string, signal: AbortSignal) =>
+  request<PollResult>(`/api/pipeline/poll/${jobId}`, { signal });
 
-export interface WorkflowListResult {
-  ok: boolean;
-  workflows?: { fileId: string; name: string }[];
-  error?: string;
-}
+export const cancelPipeline = (jobId: string) =>
+  request<object>(`/api/pipeline/cancel/${jobId}`, { method: 'POST' });
 
-/**
- * List all saved workflows on the server.
- */
-export async function listWorkflows(): Promise<WorkflowListResult> {
-  const res = await fetch('/api/workflow/list');
-  return res.json();
-}
+export const exportCode = (payload: {
+  nodes: SerializedNode[];
+  edges: SerializedEdge[];
+  exporter_node_id: string;
+  output_filename: string;
+}) => request<{ output_path: string }>('/api/pipeline/export', postJson(payload));
 
-// ─── Agent-Based HP Tuning ──────────────────────────────────────────────────
+/** URL of a rendered report file (e.g. Field Slice Video gif). */
+export const reportUrl = (file: string) => `/api/reports/${encodeURIComponent(file)}`;
+
+// ─── Agent-based HP tuning ──────────────────────────────────────────────────
 
 export interface HPTuningDataInfo {
   n_features: number;
@@ -167,18 +144,17 @@ export interface HPTuningDataInfo {
   label_names: string[];
   input_kind: string;
   file_name: string;
-  /** Upload file ID so backend can read the actual file for n_samples / dtypes */
   source: string;
   holdout_ratio?: number;
   has_train_test_split?: boolean;
 }
 
 export interface HPTuningRunRequest {
-  nodes: any[];
-  edges: any[];
+  nodes: SerializedNode[];
+  edges: SerializedEdge[];
   tuner_node_id: string;
   predictor_node_id: string;
-  canvas_id?: string;
+  canvas_id: string;
   canvas_name?: string;
   selected_params: {
     key: string;
@@ -193,73 +169,18 @@ export interface HPTuningRunRequest {
   n_iterations: number;
   exploration_rate: number;
   scoring_metric: string;
-  metric_source?: 'train' | 'holdout';
-  seed?: number | null;
+  metric_source: 'train' | 'holdout';
+  seed: number | null;
   data_info?: HPTuningDataInfo;
 }
 
-export interface HPTuningRunResult {
-  ok: boolean;
-  history?: { iteration: number; config: Record<string, any>; score: number; train_score?: number | null; holdout_score?: number | null; n_params?: number | null }[];
-  best_config?: Record<string, any>;
-  best_score?: number;
-  stopped?: boolean;
-  error?: string;
-}
+export const runAgentHPTuning = (req: HPTuningRunRequest) =>
+  request<{
+    history: HPTuningIterationResult[];
+    best_config: Record<string, string | number | boolean>;
+    best_score: number;
+    stopped?: boolean;
+  }>('/api/hp-tuner/agent/run', postJson(req));
 
-export interface HPTuningStopRequest {
-  tuner_node_id: string;
-  canvas_id?: string;
-}
-
-export interface HPTuningStopResult {
-  ok: boolean;
-  error?: string;
-}
-
-/**
- * Run agent-based HP tuning via the local LLM.
- * This is a long-running request — progress is streamed via the SSE log endpoint.
- */
-export async function runAgentHPTuning(req: HPTuningRunRequest): Promise<HPTuningRunResult> {
-  let res: Response;
-  try {
-    res = await fetch('/api/hp-tuner/agent/run', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(req),
-    });
-  } catch (err) {
-    // Network error / connection reset (e.g. backend restart during tuning)
-    return { ok: false, error: `Network error: ${err instanceof Error ? err.message : String(err)}` };
-  }
-
-  // Try to parse JSON — the response body may be empty/truncated if the
-  // backend connection was dropped ("socket hang up").
-  let body: any;
-  try {
-    body = await res.json();
-  } catch {
-    const status = res.status;
-    return {
-      ok: false,
-      error: status === 502 || status === 504
-        ? 'Backend connection lost — the server may have restarted. Please try again.'
-        : `Server returned invalid response (HTTP ${status}). Check the Output panel for backend logs.`,
-    };
-  }
-
-  return body as HPTuningRunResult;
-}
-
-/**
- * Request cancellation of an active agent-based HP tuning run.
- */
-export async function stopAgentHPTuning(req: HPTuningStopRequest): Promise<HPTuningStopResult> {
-  const res = await fetch('/api/hp-tuner/agent/stop', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(req),
-  });
-  return res.json();
-}
+export const stopAgentHPTuning = (req: { tuner_node_id: string; canvas_id: string }) =>
+  request<object>('/api/hp-tuner/agent/stop', postJson(req));

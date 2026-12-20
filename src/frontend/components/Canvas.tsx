@@ -1,254 +1,231 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
 import {
-  ReactFlow,
   Background,
+  BackgroundVariant,
   Controls,
   MiniMap,
+  ReactFlow,
   ReactFlowProvider,
   SelectionMode,
-  type ReactFlowInstance,
+  useReactFlow,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
 import useStore from '../store';
-import type { SurroNode, SurroEdge, SurroNodeData, NodeCategory } from '../types';
-import { paletteItems, categoryColor } from '../utils';
+import type { NodeCategory, PaletteGroup, PaletteItem, SurroNode, SurroNodeData } from '../types';
+import { categoryMeta, paletteGroups, paletteItems } from '../catalog';
+import PipelineNode from './PipelineNode';
+import Icon from './Icon';
 
-import InputNode from './nodes/InputNode';
-import RegressorNode from './nodes/RegressorNode';
-import ClassifierNode from './nodes/ClassifierNode';
-import ValidatorNode from './nodes/ValidatorNode';
-import FeatureEngineeringNode from './nodes/FeatureEngineeringNode';
-import InferenceNode from './nodes/InferenceNode';
-import HPTunerNode from './nodes/HPTunerNode';
-import RBLNode from './nodes/RBLNode';
-import RBLAggregatorNode from './nodes/RBLAggregatorNode';
-import PostProcessingNode from './nodes/PostProcessingNode';
-import CodeExporterNode from './nodes/CodeExporterNode';
+const DRAG_MIME = 'application/surro-node';
 
-// Register custom node types (keys must match node.type stored in the store)
-const nodeTypes = {
-  input: InputNode,
-  regressor: RegressorNode,
-  classifier: ClassifierNode,
-  validator: ValidatorNode,
-  feature_engineering: FeatureEngineeringNode,
-  inference: InferenceNode,
-  hp_tuner: HPTunerNode,
-  rbl: RBLNode,
-  rbl_aggregator: RBLAggregatorNode,
-  postprocessing: PostProcessingNode,
-  code_exporter: CodeExporterNode,
-};
+const nodeTypes = Object.fromEntries(
+  (Object.keys(categoryMeta) as NodeCategory[]).map((c) => [c, PipelineNode]),
+);
 
 // ─── Sidebar ────────────────────────────────────────────────────────────────
 
-function Sidebar() {
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({
-    input: false,
-    regressor: false,
-    classifier: false,
-    feature_engineering: false,
-    inference: false,
-    hp_tuner: false,
-    postprocessing: false,
-    code_exporter: false,
-  });
+function Sidebar({ onAdd }: { onAdd: (item: PaletteItem) => void }) {
+  const [query, setQuery] = useState('');
+  const [collapsed, setCollapsed] = useState<Partial<Record<PaletteGroup, boolean>>>({});
 
-  const toggle = (cat: string) =>
-    setCollapsed((prev) => ({ ...prev, [cat]: !prev[cat] }));
+  const q = query.trim().toLowerCase();
+  const visible = (item: PaletteItem) =>
+    !q || item.label.toLowerCase().includes(q) || item.description.toLowerCase().includes(q);
 
-  const onDragStart = (event: React.DragEvent, data: SurroNodeData) => {
-    event.dataTransfer.setData('application/surro-node', JSON.stringify(data));
-    event.dataTransfer.effectAllowed = 'move';
+  const onDragStart = (e: DragEvent, data: SurroNodeData) => {
+    e.dataTransfer.setData(DRAG_MIME, JSON.stringify(data));
+    e.dataTransfer.effectAllowed = 'move';
   };
 
-  const categories: { key: NodeCategory; title: string }[] = [
-    { key: 'input', title: 'Data Input' },
-    { key: 'feature_engineering', title: 'Feature Engineering' },
-    { key: 'regressor', title: 'Regressors' },
-    { key: 'classifier', title: 'Classifiers' },
-    { key: 'hp_tuner', title: 'HP Tuner' },
-    { key: 'inference', title: 'Inference' },
-    { key: 'postprocessing', title: 'Postprocessing' },
-    { key: 'code_exporter', title: 'Exporters' },
-  ];
-
   return (
-    <aside className="sidebar">
-      <h2 className="sidebar__title">Building Blocks</h2>
-      {categories.map(({ key, title }) => (
-        <div key={key} className="sidebar__group">
-          <button
-            className="sidebar__group-header"
-            onClick={() => toggle(key)}
-            style={{ borderLeftColor: categoryColor[key] }}
-          >
-            {title}
-          </button>
-          {!collapsed[key] && (
-            <div className="sidebar__items">
-              {paletteItems
-                .filter((p) => p.category === key)
-                .map((item) => {
-                  const isImplemented = item.implemented !== false;
-                  return (
-                    <div
-                      key={item.label}
-                      className={`sidebar__item${isImplemented ? '' : ' sidebar__item--disabled'}`}
-                      style={{
-                        borderLeftColor: isImplemented ? categoryColor[key] : '#555',
-                        opacity: isImplemented ? 1 : 0.4,
-                        cursor: isImplemented ? 'grab' : 'not-allowed',
-                        color: isImplemented ? undefined : '#888',
-                      }}
-                      draggable={isImplemented}
-                      onDragStart={isImplemented ? (e) => onDragStart(e, item.defaultData) : undefined}
-                      title={isImplemented ? undefined : 'Not yet implemented'}
-                    >
-                      {item.label}
-                      {!isImplemented && (
-                        <span style={{ marginLeft: 6, fontSize: '0.7em', fontStyle: 'italic' }}>soon</span>
-                      )}
-                    </div>
-                  );
-                })}
-            </div>
-          )}
-        </div>
-      ))}
+    <aside className="sidebar" aria-label="Building blocks">
+      <div className="sidebar__search">
+        <Icon name="search" size={14} />
+        <input
+          type="search"
+          placeholder="Search blocks"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          aria-label="Search building blocks"
+        />
+      </div>
+      <div className="sidebar__scroll">
+        {paletteGroups.map(({ key, title }) => {
+          const items = paletteItems.filter((p) => p.group === key && visible(p));
+          if (!items.length) return null;
+          const open = q ? true : !collapsed[key];
+          return (
+            <section key={key} className="sidebar__group">
+              <button
+                className="sidebar__group-header"
+                onClick={() => setCollapsed((c) => ({ ...c, [key]: !c[key] }))}
+                aria-expanded={open}
+              >
+                <Icon name={open ? 'chevronDown' : 'chevronRight'} size={14} />
+                {title}
+                <span className="sidebar__count">{items.length}</span>
+              </button>
+              {open && (
+                <ul className="sidebar__items">
+                  {items.map((item) => {
+                    const meta = categoryMeta[item.defaultData.category];
+                    return (
+                      <li key={item.label}>
+                        <div
+                          className="sidebar__item"
+                          role="button"
+                          tabIndex={0}
+                          draggable
+                          onDragStart={(e) => onDragStart(e, item.defaultData)}
+                          onClick={() => onAdd(item)}
+                          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onAdd(item))}
+                          title={`${item.description}\nDrag onto the canvas or click to add.`}
+                          style={{ '--accent': meta.color } as React.CSSProperties}
+                        >
+                          <span className="sidebar__item-icon"><Icon name={meta.icon} size={14} /></span>
+                          <span className="sidebar__item-text">
+                            <span className="sidebar__item-label">{item.label}</span>
+                            <span className="sidebar__item-desc">{item.description}</span>
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          );
+        })}
+        {paletteItems.every((p) => !visible(p)) && <p className="sidebar__empty">No blocks match “{query}”.</p>}
+      </div>
     </aside>
   );
 }
 
-// ─── Flow Canvas ────────────────────────────────────────────────────────────
+// ─── Flow canvas ────────────────────────────────────────────────────────────
+
+function isTyping(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return !!el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
+}
 
 function FlowCanvas() {
-  const reactFlowWrapper = useRef<HTMLDivElement>(null);
-  const [rfInstance, setRfInstance] = useState<ReactFlowInstance<SurroNode, SurroEdge> | null>(null);
-
+  const { screenToFlowPosition } = useReactFlow();
+  const nodes = useStore((s) => s.nodes);
+  const edges = useStore((s) => s.edges);
+  const running = useStore((s) => s.pipelineRunning);
+  const theme = useStore((s) => s.theme);
+  const activeTabId = useStore((s) => s.activeTabId);
   const {
-    nodes, edges, onNodesChange, onEdgesChange, onConnect,
-    addNode, setSelectedNode, copySelected, pasteClipboard,
-    undo, redo,
-  } = useStore();
+    onNodesChange, onEdgesChange, onConnect, isValidConnection, addNode, setSelectedNode,
+    copySelected, pasteClipboard, undo, redo,
+  } = useStore.getState();
 
-  const onInit = useCallback((instance: ReactFlowInstance<SurroNode, SurroEdge>) => {
-    setRfInstance(instance);
-  }, []);
-
-  // ── Keyboard shortcuts (Ctrl+C / Ctrl+V / Ctrl+Z / Shift+Ctrl+Z) ──────
-
+  // Keyboard shortcuts (ignored while typing in a form field).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // Skip if user is typing in an input / textarea / select
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-
-      const mod = e.ctrlKey || e.metaKey;
-
-      if (mod && e.key === 'c') {
-        e.preventDefault();
-        copySelected();
-      }
-
-      if (mod && e.key === 'v') {
-        e.preventDefault();
-        pasteClipboard();
-      }
-
-      // Undo: Ctrl+Z (without Shift)
-      if (mod && e.key === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        undo();
-      }
-
-      // Redo: Shift+Ctrl+Z  (also handle Ctrl+Y)
-      if (mod && ((e.key === 'z' && e.shiftKey) || (e.key === 'Z' && e.shiftKey) || e.key === 'y')) {
-        e.preventDefault();
-        redo();
-      }
+      if (isTyping(e.target) || !(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 'c') copySelected();
+      else if (key === 'v') pasteClipboard();
+      else if (key === 'z' && !e.shiftKey) undo();
+      else if ((key === 'z' && e.shiftKey) || key === 'y') redo();
+      else return;
+      e.preventDefault();
     };
-
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [copySelected, pasteClipboard, undo, redo]);
 
-  const onDragOver = useCallback((event: React.DragEvent) => {
-    event.preventDefault();
-    event.dataTransfer.dropEffect = 'move';
-  }, []);
-
   const onDrop = useCallback(
-    (event: React.DragEvent) => {
-      event.preventDefault();
-      const raw = event.dataTransfer.getData('application/surro-node');
-      if (!raw || !rfInstance) return;
-
-      const data: SurroNodeData = JSON.parse(raw);
-      const position = rfInstance.screenToFlowPosition({
-        x: event.clientX,
-        y: event.clientY,
-      });
-
-      addNode(data, position);
+    (e: DragEvent) => {
+      const raw = e.dataTransfer.getData(DRAG_MIME);
+      if (!raw) return;
+      e.preventDefault();
+      addNode(JSON.parse(raw), screenToFlowPosition({ x: e.clientX, y: e.clientY }));
     },
-    [rfInstance, addNode],
+    [addNode, screenToFlowPosition],
   );
 
-  const onNodeClick = useCallback(
-    (_: React.MouseEvent, node: { id: string }) => {
-      setSelectedNode(node.id);
-    },
-    [setSelectedNode],
-  );
-
-  const onPaneClick = useCallback(() => {
-    setSelectedNode(null);
-  }, [setSelectedNode]);
+  const shownEdges = useMemo(() => (running ? edges.map((e) => ({ ...e, animated: true })) : edges), [edges, running]);
 
   return (
-    <div className="canvas-wrapper" ref={reactFlowWrapper}>
-      <ReactFlow
+    <div className="canvas" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+      <ReactFlow<SurroNode>
+        key={activeTabId}
         nodes={nodes}
-        edges={edges}
+        edges={shownEdges}
+        nodeTypes={nodeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
-        onInit={onInit}
-        onDrop={onDrop}
-        onDragOver={onDragOver}
-        onNodeClick={onNodeClick}
-        onPaneClick={onPaneClick}
-        nodeTypes={nodeTypes}
+        isValidConnection={isValidConnection}
+        onNodeClick={(_, node) => setSelectedNode(node.id)}
+        onPaneClick={() => setSelectedNode(null)}
+        colorMode={theme}
         fitView
+        fitViewOptions={{ padding: 0.25, maxZoom: 1.2 }}
         deleteKeyCode={['Backspace', 'Delete']}
         selectionOnDrag
         panOnDrag={[1, 2]}
         selectionMode={SelectionMode.Partial}
         multiSelectionKeyCode="Shift"
+        defaultEdgeOptions={{ type: 'smoothstep' }}
         proOptions={{ hideAttribution: true }}
       >
-        <Background gap={20} size={1} />
-        <Controls />
+        <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} />
+        <Controls showInteractive={false} />
         <MiniMap
-          nodeColor={(n) => categoryColor[(n.data as SurroNodeData).category] ?? '#999'}
-          maskColor="rgba(0,0,0,0.15)"
+          pannable
+          zoomable
+          nodeColor={(n) => categoryMeta[(n.data as SurroNodeData).category]?.color ?? '#94a3b8'}
+          nodeStrokeWidth={0}
         />
       </ReactFlow>
+      {nodes.length === 0 && (
+        <div className="canvas__empty">
+          <Icon name="layers" size={28} strokeWidth={1.5} />
+          <p className="canvas__empty-title">Start a pipeline</p>
+          <p>Drag building blocks from the left, or open a saved workflow.</p>
+          <p className="canvas__empty-keys">
+            Right-drag to pan · drag to select · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo · <kbd>Del</kbd> remove
+          </p>
+        </div>
+      )}
     </div>
   );
 }
 
-// ─── Exported Canvas (wrapped in provider) ──────────────────────────────────
+function CanvasWithSidebar() {
+  const { screenToFlowPosition } = useReactFlow();
+  const addNode = useStore((s) => s.addNode);
+
+  // Click / Enter on a palette item adds it near the canvas centre.
+  const onAdd = useCallback(
+    (item: PaletteItem) => {
+      const el = document.querySelector('.canvas')?.getBoundingClientRect();
+      const jitter = () => (Math.random() - 0.5) * 80;
+      const pos = el
+        ? screenToFlowPosition({ x: el.left + el.width / 2 + jitter(), y: el.top + el.height / 2 + jitter() })
+        : { x: 0, y: 0 };
+      addNode(item.defaultData, pos);
+    },
+    [addNode, screenToFlowPosition],
+  );
+
+  return (
+    <div className="workspace">
+      <Sidebar onAdd={onAdd} />
+      <FlowCanvas />
+    </div>
+  );
+}
 
 export default function Canvas() {
   return (
     <ReactFlowProvider>
-      <div className="canvas-container">
-        <Sidebar />
-        <FlowCanvas />
-      </div>
+      <CanvasWithSidebar />
     </ReactFlowProvider>
   );
 }

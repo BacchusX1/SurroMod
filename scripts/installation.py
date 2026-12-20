@@ -300,9 +300,9 @@ def _print_summary(node_ok: bool) -> None:
     print("  Next steps:")
     print()
     if platform.system() == "Windows":
-        print(f"    1.  Activate the venv:   venv\\Scripts\\activate")
+        print("    1.  Activate the venv:   venv\\Scripts\\activate")
     else:
-        print(f"    1.  Activate the venv:   source venv/bin/activate")
+        print("    1.  Activate the venv:   source venv/bin/activate")
     print( "    2.  Start SurroMod:      python launcher.py")
     print()
     if not node_ok:

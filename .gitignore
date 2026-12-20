@@ -158,3 +158,6 @@ uploads/
 # *.xlsx
 # data/
 CLAUDE.md
+
+# Local papers / drafts (not published)
+paper/
