@@ -62,6 +62,12 @@ class FiniteGraphV4:
         "early_stopping_patience": 0,
         "progress_every": 20,
         "seed": 0,
+        # Points sampled per training step (0 = whole 100k-point chunk, which
+        # needs far more than 8 GB of GPU memory) and val chunks per epoch.
+        "train_nodes_per_step": 4096,
+        "max_val_chunks": 0,
+        # True = skip training when this seed's checkpoint exists; load and evaluate it.
+        "reuse_checkpoint": False,
     }
 
     _MODEL_KEYS = (
@@ -72,7 +78,7 @@ class FiniteGraphV4:
     _TRAIN_KEYS = (
         "epochs", "lr", "weight_decay", "amp", "div_weight", "mom_weight",
         "enstrophy_weight", "warmup_epochs", "early_stopping_patience",
-        "progress_every", "seed",
+        "progress_every", "seed", "train_nodes_per_step", "max_val_chunks",
     )
 
     def __init__(
@@ -122,28 +128,39 @@ class FiniteGraphV4:
             "FiniteGraphV4: training on %d chunks (val=%d, test=%d), device=%s",
             len(train_chunks), len(val_chunks), len(test_chunks), device,
         )
-        model = FiniteGraphModelV4(**model_kwargs)
-        wrapper = FiniteGraphInferenceWrapperV4(
-            model,
-            k_pool=int(self._hp["k_pool"]),
-            inference_batch=int(self._hp["inference_batch"]),
-        )
-        wrapper.set_stats(stats.feat_mean, stats.feat_std)
+        history: dict[str, Any] = {}
+        if self._hp.get("reuse_checkpoint") and ckpt_path.exists():
+            from src.backend.finite_graph.postprocess import load_model
+            logger.info("FiniteGraphV4: reusing checkpoint %s — skipping training.", ckpt_path)
+            wrapper, _ = load_model("fg4", str(device), ckpt_path=ckpt_path)
+            train_chunks = []  # no training pass
+        else:
+            model = FiniteGraphModelV4(**model_kwargs)
+            wrapper = FiniteGraphInferenceWrapperV4(
+                model,
+                k_pool=int(self._hp["k_pool"]),
+                inference_batch=int(self._hp["inference_batch"]),
+            )
+            wrapper.set_stats(stats.feat_mean, stats.feat_std)
 
         # core.train calls wrapper(features, pos, nbrs=..., ...) — only the
         # inference wrapper exposes that signature. The wrapper holds `model`
         # as a submodule so its parameters are updated as expected.
-        history = fg_core.train(
-            wrapper, train_chunks, val_chunks, stats,
-            device=device,
-            ckpt_path=ckpt_path,
-            **train_kwargs,
-        )
+        if train_chunks:
+            history = fg_core.train(
+                wrapper, train_chunks, val_chunks, stats,
+                device=device,
+                ckpt_path=ckpt_path,
+                **train_kwargs,
+            )
 
         # Reload best checkpoint into the wrapper, evaluate on test split
         loaded_stats = fg_core.load_ckpt(ckpt_path, wrapper, device=device)
         wrapper.set_stats(loaded_stats.feat_mean, loaded_stats.feat_std)
-        test_metrics = fg_core.evaluate(wrapper, test_chunks, loaded_stats, device)
+        logger.info("FiniteGraphV4: evaluating the best checkpoint on %d test chunks…", len(test_chunks))
+        test_metrics = fg_core.evaluate(
+            wrapper, test_chunks, loaded_stats, device, amp=bool(self._hp["amp"]),
+        )
 
         logger.info(
             "FiniteGraphV4: test rel_l2=%.4f mae=%.3f mse=%.3f",

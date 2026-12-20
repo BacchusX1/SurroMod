@@ -161,10 +161,10 @@ function DataSummaryView({ result }: { result: DataSummaryResult }) {
 }
 
 function VideoView({ result }: { result: VideoResult }) {
-  const url = reportUrl(result.video_file);
+  const url = reportUrl(result.video_file, result.video_version);
   return (
     <Section title={`Slice video · ${result.case}`} aside={<a className="link" href={url} download>Download</a>}>
-      <img className="plot-img" src={url} alt={`Ground truth, prediction and error slice animation for ${result.case}`} />
+      <img className="plot-img plot-img--themed" src={url} alt={`Ground truth, prediction and error slice animation for ${result.case}`} />
     </Section>
   );
 }

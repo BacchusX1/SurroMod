@@ -96,6 +96,7 @@ export const regressorDefaults: Record<RegressorModel, HyperParams> = {
     k_pool: 128,
     inference_batch: 768,
     amp: true,
+    reuse_checkpoint: false,
     mom_weight: 0.01,
     div_weight: 0.0,
     enstrophy_weight: 0.0,
@@ -103,6 +104,8 @@ export const regressorDefaults: Record<RegressorModel, HyperParams> = {
     early_stopping_patience: 0,
     progress_every: 20,
     seed: 0,
+    train_nodes_per_step: 4096,
+    max_val_chunks: 0,
   },
 };
 
@@ -170,6 +173,8 @@ const fieldSliceVideoDefaults: HyperParams = {
   plane: 'xz',
   slice_idx: 1,
   quantity: 'velocity_magnitude',
+  theme: 'dark',
+  layout: 'row',
 };
 
 // ─── Select options ─────────────────────────────────────────────────────────
@@ -212,12 +217,12 @@ export const advancedKeys = new Set([
   'shuffle', 'split_mode', 'stratify_by_geometry', 'fit_stats',
   // Finite Graph v4
   'k1', 'k2', 'n_attn_heads', 'temporal_hidden', 'shared_weights', 'k_pool',
-  'inference_batch', 'amp', 'mom_weight', 'div_weight', 'enstrophy_weight',
+  'inference_batch', 'amp', 'reuse_checkpoint', 'mom_weight', 'div_weight', 'enstrophy_weight',
   'warmup_epochs', 'progress_every', 'seed', 'device',
 ]);
 
 /** Keys hidden from the generic editor (edited by dedicated controls). */
-export const hiddenKeys = new Set(['data_kind', 'metric_source']);
+export const hiddenKeys = new Set(['data_kind', 'metric_source', 'theme', 'layout']);
 
 /** Tooltips for hyperparameter labels. */
 export const hpHints: Record<string, string> = {
@@ -243,10 +248,14 @@ export const hpHints: Record<string, string> = {
   k2: 'Second-hop neighbours per first-hop node.',
   k_pool: 'Candidate pool size for the directional kNN search.',
   amp: 'bfloat16 mixed precision on CUDA.',
+  reuse_checkpoint: 'Skip training if a checkpoint for this seed exists; load it and only evaluate. Turn off to retrain.',
   mom_weight: 'Weight of the Navier–Stokes momentum residual loss.',
   div_weight: 'Weight of the soft incompressibility (divergence) loss.',
   enstrophy_weight: 'Weight of the enstrophy-matching loss.',
   progress_every: 'Log training progress every N steps.',
+  train_nodes_per_step:
+    'Random points per chunk used in each training step. Memory scales with it; 0 = whole chunk (needs far more than 8 GB). Physics losses are skipped while sampling.',
+  max_val_chunks: 'Validate on this many fixed val chunks per epoch (0 = all). Lower = faster epochs.',
   case_index: 'Index of the test chunk to render.',
   slice_idx: 'Which of the three slice positions along the normal axis to show.',
   n_iterations: 'Number of configurations the agent evaluates.',

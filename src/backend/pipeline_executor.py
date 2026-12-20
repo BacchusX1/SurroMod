@@ -30,6 +30,7 @@ Special merging rules:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import random
@@ -368,9 +369,16 @@ def run_pipeline(
     nodes: list[dict[str, Any]], edges: list[dict[str, Any]],
     seed: int | None = None,
     should_stop: Callable[[], bool] | None = None,
+    state: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """
     Execute a full pipeline.
+
+    ``state`` enables resuming: pass a dict that is filled in-place with the
+    per-node ``outputs`` / ``results`` / fingerprints (it survives an exception).
+    When the dict already holds a previous run's state, every node that finished
+    there, whose settings are unchanged and whose upstream nodes are all reused,
+    is skipped and its stored output is reused (no retraining).
 
     The pipeline runs in four phases:
 
@@ -414,8 +422,27 @@ def run_pipeline(
     for e in edges:
         upstream[e["target"]].append(e["source"])
 
-    outputs: dict[str, Any] = {}       # node_id → execution output
-    results: dict[str, Any] = {}       # node_id → serialisable result for the frontend
+    if state is None:
+        state = {}
+    prev_outputs = state.get("outputs", {})
+    prev_results = state.get("results", {})
+    prev_fp = state.get("fp", {})
+    fps = {
+        n["id"]: json.dumps(n.get("data", n), sort_keys=True, default=str)
+        for n in nodes
+    }
+    reused: set[str] = set()
+    for nid in order:
+        if (
+            nid in prev_outputs and prev_fp.get(nid) == fps[nid]
+            and all(u in reused for u in upstream.get(nid, []))
+        ):
+            reused.add(nid)
+    outputs: dict[str, Any] = {nid: prev_outputs[nid] for nid in reused}  # node_id → execution output
+    results: dict[str, Any] = {nid: prev_results[nid] for nid in reused if nid in prev_results}
+    state["outputs"], state["results"], state["fp"] = outputs, results, fps
+    if reused:
+        logger.info("Pipeline: resuming — reusing finished nodes: %s", sorted(reused))
     executors: dict[str, Any] = {}     # node_id → executor instance (for branch trainer)
 
     # ── Phase 1: Execute non-regressor, non-validator nodes ──────────────
@@ -429,6 +456,8 @@ def run_pipeline(
             continue  # handled in later phases
         if category in ("hp_tuner", "code_exporter"):
             continue  # driven by their own endpoints, not by a pipeline run
+        if nid in reused:
+            continue
 
         logger.info("Pipeline: executing node '%s' (%s)", nid, category)
 
@@ -479,6 +508,8 @@ def run_pipeline(
     # Train each branch
     for branch in branches:
         checkpoint()
+        if all(n in reused for n in branch.node_chain):
+            continue
         # Gather merged upstream data for the branch's data sources
         first_nid = branch.regressor_chain[0]
         up_ids = upstream.get(first_nid, [])
@@ -659,7 +690,7 @@ def run_pipeline(
         checkpoint()
         nd = node_map[nid]
         data = nd.get("data", nd)
-        if data.get("category") == "regressor" and nid not in branched_nodes:
+        if data.get("category") == "regressor" and nid not in branched_nodes and nid not in reused:
             executor = executors.get(nid) or _build_executor(data, seed=seed)
 
             if getattr(executor, "_train_via_execute", False):
@@ -719,7 +750,7 @@ def run_pipeline(
         data = nd.get("data", nd)
         category = data.get("category")
 
-        if category != "validator":
+        if category != "validator" or nid in reused:
             continue
 
         logger.info("Pipeline: executing node '%s' (%s)", nid, category)
@@ -758,7 +789,7 @@ def run_pipeline(
         data = nd.get("data", nd)
         category = data.get("category")
 
-        if category != "postprocessing":
+        if category != "postprocessing" or nid in reused:
             continue
 
         logger.info("Pipeline: executing postprocessing node '%s'", nid)

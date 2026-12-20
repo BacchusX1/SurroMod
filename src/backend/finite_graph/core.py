@@ -750,12 +750,17 @@ def evaluate(
     chunks: list[ChunkRef],
     stats: Stats,
     device: torch.device,
+    amp: bool = False,
 ) -> dict[str, float]:
+    """Full-field metrics over ``chunks``. ``amp`` runs the model in bf16 on CUDA."""
     model.eval()
+    use_amp = amp and torch.device(device).type == "cuda"
     totals = {"mse": 0.0, "mae": 0.0, "rel_l2": 0.0, "n": 0}
     for c in chunks:
         ct = load_chunk(c, device)
-        out_norm = _forward_chunk(model, ct, stats)
+        with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_amp):
+            out_norm = _forward_chunk(model, ct, stats)
+        out_norm = out_norm.float()
         residuals = denormalise_residuals(out_norm, stats)
         v_pred = aggregate_predictions(residuals, ct.v_t4, ct.airfoil_mask)
         v_true = ct.targets + ct.v_t4.unsqueeze(0)
@@ -792,6 +797,8 @@ def train(
     warmup_epochs: int = 0,
     early_stopping_patience: int = 0,
     seed: int = 0,
+    train_nodes_per_step: int = 0,
+    max_val_chunks: int = 0,
 ) -> dict:
     """Train one model. Returns a history dict.
 
@@ -820,6 +827,14 @@ def train(
     early_stopping_patience
         Stop training if val rel_l2 has not improved for this many epochs.
         0 disables early stopping.
+    train_nodes_per_step
+        Train on this many randomly sampled points of each chunk instead of
+        the whole field (needs a model with ``forward_sampled``). Memory per
+        step then scales with this number. The physics losses need the full
+        field and are skipped while sampling. 0 trains on every point.
+    max_val_chunks
+        Validate on a fixed random subset of this many val chunks per epoch
+        (0 = all). The subset stays the same so epochs remain comparable.
     """
     device = torch.device(device)
     model.to(device)
@@ -846,6 +861,19 @@ def train(
     amp_dtype = torch.bfloat16
 
     rng = random.Random(seed)
+    node_rng = np.random.default_rng(seed)
+    sampling = train_nodes_per_step > 0
+    if sampling and not hasattr(model, "forward_sampled"):
+        raise ValueError(f"{model.__class__.__name__} does not support train_nodes_per_step")
+    if sampling and (div_weight > 0 or mom_weight > 0 or enstrophy_weight > 0):
+        logger.info(
+            "train: sampling %d points per step — physics losses (div/mom/enstrophy) "
+            "need the full field and are skipped.", train_nodes_per_step,
+        )
+        div_weight = mom_weight = enstrophy_weight = 0.0
+    if max_val_chunks and len(val_chunks) > max_val_chunks:
+        val_chunks = random.Random(seed).sample(list(val_chunks), max_val_chunks)
+        logger.info("train: validating on %d fixed val chunks per epoch.", len(val_chunks))
     history = {"train_loss": [], "val": []}
     best_val = math.inf
     patience_counter = 0
@@ -872,12 +900,18 @@ def train(
             with torch.autocast(
                 device_type="cuda", dtype=amp_dtype, enabled=use_amp,
             ):
-                out_norm = _forward_chunk(model, ct, stats)
-                tgt_norm = (ct.targets - stats.resid_mean) / stats.resid_std
-                data_loss = weighted_l1_l2(
-                    out_norm, tgt_norm,
-                    ct.features[:, WALL_DIST_CH],
-                )
+                if sampling:
+                    out_norm, idx = model.forward_sampled(
+                        normalise_features(ct.features, stats), ct.pos,
+                        train_nodes_per_step, node_rng,
+                    )
+                    tgt_norm = (ct.targets[:, idx] - stats.resid_mean) / stats.resid_std
+                    wall = ct.features[idx, WALL_DIST_CH]
+                else:
+                    out_norm = _forward_chunk(model, ct, stats)
+                    tgt_norm = (ct.targets - stats.resid_mean) / stats.resid_std
+                    wall = ct.features[:, WALL_DIST_CH]
+                data_loss = weighted_l1_l2(out_norm, tgt_norm, wall)
 
             loss = data_loss
             div_term = torch.tensor(0.0, device=device)
@@ -935,7 +969,7 @@ def train(
         avg_mom = running_mom / max(len(order), 1)
         avg_ens = running_ens / max(len(order), 1)
         avg_total = running_total / max(len(order), 1)
-        val_m = evaluate(model, val_chunks, stats, device) if val_chunks else {}
+        val_m = evaluate(model, val_chunks, stats, device, amp=use_amp) if val_chunks else {}
         history["train_loss"].append(avg_data)
         history["val"].append(val_m)
 

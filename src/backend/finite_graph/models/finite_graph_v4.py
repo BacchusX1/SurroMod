@@ -592,6 +592,13 @@ class FiniteGraphInferenceWrapperV4(nn.Module):
     def k(self) -> int:
         return self.model.k1
 
+    def _raw_features(self, features: torch.Tensor) -> torch.Tensor:
+        """Undo the feature normalisation applied by the training loop."""
+        if self._feat_mean is None:
+            return features
+        device = features.device
+        return features * self._feat_std.to(device) + self._feat_mean.to(device)
+
     def forward(
         self,
         features: torch.Tensor,
@@ -602,49 +609,103 @@ class FiniteGraphInferenceWrapperV4(nn.Module):
         wall_dist: Optional[torch.Tensor] = None,
         **_,
     ) -> torch.Tensor:
-        from ..core import V_T4_CH_START, AIRFOIL_IND_CH, DT
+        """Predict normalised residuals for every point: ``(5, N, 3)``.
 
-        device = features.device
-        k1 = self.model.k1
-        k2 = self.model.k2
-        n_pts = pos.shape[0]
+        Points that cannot be centres (airfoil surface, no valid directional
+        neighbours) are left at zero.
+        """
+        from ..core import V_T4_CH_START, AIRFOIL_IND_CH
 
-        if self._feat_mean is not None:
-            fm = self._feat_mean.to(device)
-            fs = self._feat_std.to(device)
-            features_raw = features * fs + fm
-        else:
-            features_raw = features
-
+        features_raw = self._raw_features(features)
         pos_np = pos.detach().cpu().numpy().astype(np.float32)
         pool_np = build_knn_pool_np(pos_np, self.k_pool)
-        pool_t = torch.from_numpy(pool_np.copy()).to(device)
-
         v_t4_np = features_raw[:, V_T4_CH_START:V_T4_CH_START + 3].detach().cpu().numpy()
         airfoil_np = features_raw[:, AIRFOIL_IND_CH].detach().cpu().numpy() > 0.5
-        graphs = build_directional_graphs_np(pos_np, v_t4_np, airfoil_np, pool_np, k=k1)
+        graphs = build_directional_graphs_np(pos_np, v_t4_np, airfoil_np, pool_np, k=self.model.k1)
+
+        pool_t = torch.from_numpy(pool_np).to(features.device)
+        node_ids = torch.from_numpy(graphs["node_ids"]).to(features.device)
+        pred = self._predict_nodes(features_raw, pos, node_ids, graphs, pool_t)
+
+        out_all = torch.zeros(
+            pos.shape[0], self.model.out_heads, self.model.out_ch_per_head,
+            device=features.device, dtype=features.dtype,
+        )
+        out_all[node_ids] = pred.to(out_all.dtype)
+        return out_all.permute(1, 0, 2)
+
+    def forward_sampled(
+        self,
+        features: torch.Tensor,
+        pos: torch.Tensor,
+        n_nodes: int,
+        rng: np.random.Generator,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Predict for a random subset of ``n_nodes`` centre points.
+
+        Used for training: memory scales with ``n_nodes`` instead of the
+        chunk size. Each centre's prediction depends only on the raw
+        features of its two-hop neighbourhood, so the result for a sampled
+        point is identical to the full-field forward.
+
+        Returns ``(pred, node_ids)``: normalised residuals ``(5, M, 3)`` for
+        the ``M <= n_nodes`` sampled points that are valid centres.
+        """
+        from scipy.spatial import cKDTree
+        from ..core import V_T4_CH_START, AIRFOIL_IND_CH
+
+        device = features.device
+        features_raw = self._raw_features(features)
+        pos_np = pos.detach().cpu().numpy().astype(np.float32)
+        v_t4_np = features_raw[:, V_T4_CH_START:V_T4_CH_START + 3].detach().cpu().numpy()
+        airfoil_np = features_raw[:, AIRFOIL_IND_CH].detach().cpu().numpy() > 0.5
+
+        fluid = np.flatnonzero(~airfoil_np)
+        centres = np.sort(rng.choice(fluid, size=min(n_nodes, fluid.size), replace=False))
+        tree = cKDTree(pos_np)
+        query = lambda idx: tree.query(pos_np[idx], k=self.k_pool + 1)[1][:, 1:].astype(np.int64)
+        graphs = build_directional_graphs_np(
+            pos_np, v_t4_np, airfoil_np, query(centres), k=self.model.k1, centres=centres,
+        )
+
+        # The second hop only needs candidate pools of the first-hop points.
+        first_hop = np.unique(np.concatenate([graphs[d].ravel() for d in ("iso", "up", "down")]))
+        pool_np = np.zeros((pos_np.shape[0], self.k_pool), dtype=np.int64)
+        pool_np[first_hop] = query(first_hop)
+
+        pool_t = torch.from_numpy(pool_np).to(device)
         node_ids = torch.from_numpy(graphs["node_ids"]).to(device)
+        pred = self._predict_nodes(features_raw, pos, node_ids, graphs, pool_t)
+        return pred.permute(1, 0, 2), node_ids
+
+    def _predict_nodes(
+        self,
+        features_raw: torch.Tensor,
+        pos: torch.Tensor,
+        node_ids: torch.Tensor,
+        graphs: dict[str, np.ndarray],
+        pool_t: torch.Tensor,
+    ) -> torch.Tensor:
+        """Run the model for ``node_ids`` in batches → ``(M, out_heads, 3)``."""
+        from ..core import DT
+
+        device = features_raw.device
+        k1 = self.model.k1
+        k2 = self.model.k2
         iso_n1 = torch.from_numpy(graphs["iso"]).to(device)
         up_n1 = torch.from_numpy(graphs["up"]).to(device)
         down_n1 = torch.from_numpy(graphs["down"]).to(device)
-
         node_info = _build_node_info_tensor(features_raw, pos, DT)
         l_ref_val = float((pos.max(0).values - pos.min(0).values).max().clamp(min=1e-3).item())
 
-        n_valid = node_ids.shape[0]
-        out_all = torch.zeros(
-            n_pts, self.model.out_heads, self.model.out_ch_per_head,
-            device=device, dtype=features.dtype,
-        )
-
-        for start in range(0, n_valid, self.inference_batch):
-            end = min(start + self.inference_batch, n_valid)
+        preds = []
+        for start in range(0, node_ids.shape[0], self.inference_batch):
+            end = min(start + self.inference_batch, node_ids.shape[0])
             nids = node_ids[start:end]
             bsz = nids.shape[0]
             center = features_raw[nids]
             centre_info = node_info[nids]
             l_ref_t = torch.full((bsz,), l_ref_val, device=device, dtype=centre_info.dtype)
-
             packed: dict[str, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
             dir_sets = {
                 "iso": iso_n1[start:end],
@@ -659,7 +720,6 @@ class FiniteGraphInferenceWrapperV4(nn.Module):
                 l2_feat = features_raw[n2_idx]
                 l1_info = node_info[n1_idx]
                 l2_info = node_info[n2_idx]
-
                 l1_edge = compute_edge_features_v4(centre_info, l1_info, l_ref_t)
                 l1_info_flat = l1_info.reshape(bsz * k1, -1)
                 l2_info_flat = l2_info.reshape(bsz * k1, k2, -1)
@@ -667,13 +727,12 @@ class FiniteGraphInferenceWrapperV4(nn.Module):
                 l2_edge_flat = compute_edge_features_v4(l1_info_flat, l2_info_flat, l_flat)
                 l2_edge = l2_edge_flat.reshape(bsz, k1, k2, -1)
                 packed[name] = (l1_feat, l1_edge, l2_feat, l2_edge)
-
-            pred = self.model.forward_nodes(
+            preds.append(self.model.forward_nodes(
                 center,
                 packed["iso"][0], packed["iso"][1], packed["iso"][2], packed["iso"][3],
                 packed["up"][0], packed["up"][1], packed["up"][2], packed["up"][3],
                 packed["down"][0], packed["down"][1], packed["down"][2], packed["down"][3],
-            )
-            out_all[nids] = pred.to(out_all.dtype)
-
-        return out_all.permute(1, 0, 2)
+            ))
+        if not preds:
+            return features_raw.new_zeros(0, self.model.out_heads, self.model.out_ch_per_head)
+        return torch.cat(preds, dim=0)

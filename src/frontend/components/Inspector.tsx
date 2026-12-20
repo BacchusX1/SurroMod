@@ -16,6 +16,7 @@ import { Field, HyperParamsEditor, NumberInput, Section, SegmentedControl } from
 import InputSection from './inspector/InputSection';
 import AgentTunerSection from './inspector/AgentTunerSection';
 import NodeResultView from './inspector/Results';
+import SliceVideoSection from './inspector/SliceVideoSection';
 
 // ─── Per-category settings ──────────────────────────────────────────────────
 
@@ -175,6 +176,7 @@ function NodeSettings({ node }: { node: SurroNode }) {
         <Section title="Parameters">
           <p className="muted">Needs a trained Finite Graph v4 upstream (a regressor or Flow Forecast Validator).</p>
           <HyperParamsSection id={id} hyperparams={data.hyperparams} />
+          <SliceVideoSection id={id} hyperparams={data.hyperparams} />
         </Section>
       );
     case 'code_exporter':
@@ -245,7 +247,7 @@ export default function Inspector() {
 
       <div className="inspector__body">
         <NodeSettings key={node.id} node={node} />
-        {result && (
+        {result && !('video_file' in result) && (
           <div className="inspector__results">
             <h3 className="inspector__results-title">Last run</h3>
             <NodeResultView result={result} plotsPerRow={plotsPerRow} />

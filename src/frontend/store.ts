@@ -167,6 +167,8 @@ interface StoreState {
   settingsOpen: boolean;
 
   pipelineRunning: boolean;
+  /** Last run failed after finishing some nodes — Run continues from the failure. */
+  pipelineResumable: boolean;
   pipelineStopping: boolean;
   pipelineError: string | null;
   nodeResults: Record<string, NodeResult>;
@@ -265,6 +267,7 @@ const useStore = create<StoreState>((set, get) => {
     settingsOpen: false,
 
     pipelineRunning: false,
+    pipelineResumable: false,
     pipelineStopping: false,
     pipelineError: null,
     nodeResults: {},
@@ -553,7 +556,8 @@ const useStore = create<StoreState>((set, get) => {
       if (!s.nodes.length) return get().notify('The canvas is empty — drag building blocks from the sidebar first.');
       const runnable = s.nodes.filter((n) => n.data.category !== 'hp_tuner' && n.data.category !== 'code_exporter');
       const runIds = new Set(runnable.map((n) => n.id));
-      set({ pipelineRunning: true, pipelineStopping: false, pipelineError: null, nodeResults: {}, lastRunSeconds: null });
+      const resume = s.pipelineResumable;
+      set({ pipelineRunning: true, pipelineStopping: false, pipelineError: null, pipelineResumable: false, ...(resume ? {} : { nodeResults: {} }), lastRunSeconds: null });
       _pipelineAbort = new AbortController();
       const signal = _pipelineAbort.signal;
       try {
@@ -562,6 +566,7 @@ const useStore = create<StoreState>((set, get) => {
             nodes: serializeNodes(runnable),
             edges: serializeEdges(s.edges.filter((e) => runIds.has(e.source) && runIds.has(e.target))),
             seed: s.globalSeed,
+            resume,
           },
           signal,
         );
@@ -583,7 +588,7 @@ const useStore = create<StoreState>((set, get) => {
             break;
           }
           if (poll.status === 'error') {
-            set({ pipelineError: poll.error });
+            set({ pipelineError: poll.error, pipelineResumable: !!poll.resumable });
             break;
           }
           if (poll.status === 'cancelled') {

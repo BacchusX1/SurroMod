@@ -152,19 +152,67 @@ _pipeline_jobs: dict[str, dict] = {}
 #              "cancel": threading.Event, "result": ..., "error": ...}
 
 
+_RESUME_FILE = Path(__file__).resolve().parents[2] / "proj_dir" / "resume" / "last_failed_run.pkl"
+_resume_state: dict | None = None
+
+
+def _store_resume_state(state: dict) -> bool:
+    """Keep the finished nodes of a failed run (memory + disk, so it survives a reload)."""
+    global _resume_state
+    if not state.get("outputs"):
+        return False
+    _resume_state = state
+    try:
+        import pickle
+        _RESUME_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(_RESUME_FILE, "wb") as fh:
+            pickle.dump(state, fh)
+    except Exception as exc:  # unpicklable outputs: memory-only resume
+        logger.warning("Could not persist resume state to disk (%s); memory only.", exc)
+    return True
+
+
+def _load_resume_state() -> dict | None:
+    global _resume_state
+    if _resume_state is None and _RESUME_FILE.exists():
+        try:
+            import pickle
+            with open(_RESUME_FILE, "rb") as fh:
+                _resume_state = pickle.load(fh)
+        except Exception as exc:
+            logger.warning("Could not load resume state: %s", exc)
+    return _resume_state
+
+
+def _clear_resume_state() -> None:
+    global _resume_state
+    _resume_state = None
+    try:
+        _RESUME_FILE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _pipeline_job_run(
     job_id: str, nodes: list, edges: list, seed: int | None, cancel: threading.Event,
+    state: dict | None = None,
 ) -> None:
     """Background worker: run the pipeline and store the result."""
+    state = state if state is not None else {}
     try:
-        result = run_pipeline(nodes, edges, seed=seed, should_stop=cancel.is_set)
+        result = run_pipeline(nodes, edges, seed=seed, should_stop=cancel.is_set, state=state)
         update = {"status": "done", "result": result}
+        _clear_resume_state()
     except PipelineCancelled:
         logger.info("Pipeline job %s cancelled.", job_id)
         update = {"status": "cancelled"}
+        _store_resume_state(state)
     except Exception as exc:
         logger.error("Pipeline job %s error:\n%s", job_id, traceback.format_exc())
-        update = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        update = {
+            "status": "error", "error": f"{type(exc).__name__}: {exc}",
+            "resumable": _store_resume_state(state),
+        }
     finally:
         _release_gpu_memory()
     with _pipeline_jobs_lock:
@@ -225,6 +273,7 @@ class PipelineRequest(BaseModel):
     nodes: list[dict[str, Any]]
     edges: list[dict[str, Any]]
     seed: int | None = None
+    resume: bool = False
 
 
 class StructureRequest(BaseModel):
@@ -266,7 +315,8 @@ def pipeline_run(req: PipelineRequest) -> dict[str, Any]:
 
     t = threading.Thread(
         target=_pipeline_job_run,
-        args=(job_id, req.nodes, req.edges, req.seed, cancel),
+        args=(job_id, req.nodes, req.edges, req.seed, cancel,
+              (_load_resume_state() if req.resume else None)),
         daemon=True,
     )
     t.start()
@@ -298,7 +348,8 @@ def pipeline_poll(job_id: str) -> dict[str, Any]:
         _pipeline_jobs.pop(job_id, None)
 
     if job["status"] == "error":
-        return {"ok": True, "status": "error", "error": job.get("error", "Unknown error")}
+        return {"ok": True, "status": "error", "error": job.get("error", "Unknown error"),
+                "resumable": bool(job.get("resumable"))}
     if job["status"] == "cancelled":
         return {"ok": True, "status": "cancelled"}
     return {"ok": True, "status": "done", **job.get("result", {})}
@@ -772,7 +823,74 @@ def report_file(file_name: str) -> Response:
     if path.parent != REPORTS_DIR.resolve() or not path.is_file():
         return Response(content="Not found", status_code=404)
     media = "image/gif" if path.suffix == ".gif" else "application/octet-stream"
-    return Response(content=path.read_bytes(), media_type=media)
+    return Response(
+        content=path.read_bytes(), media_type=media,
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+class FieldSliceVideoRequest(BaseModel):
+    digester_hp: dict[str, Any] = {}
+    split_hp: dict[str, Any] = {}
+    case_index: int = 0
+    plane: str = "xz"
+    slice_idx: int = 1
+    quantity: str = "velocity_magnitude"
+    theme: str = "dark"
+    layout: str = "row"
+    force: bool = False
+
+
+@app.post("/api/postprocess/field-slice-video")
+def field_slice_video(req: FieldSliceVideoRequest) -> dict[str, Any]:
+    """Render a slice video from the newest trained checkpoint — no pipeline run.
+
+    The test chunks are recomputed from the canvas' digester / dataset-split
+    settings (the split is deterministic), so after a reload only the saved
+    workflow has to be loaded.
+    """
+    try:
+        import torch
+
+        from src.backend.data_digester.three_d_data_digester import ThreeDFieldDigester
+        from src.backend.feature_engineering.dataset_split import DatasetSplit
+        from src.backend.finite_graph import core as fg_core
+        from src.backend.finite_graph import postprocess as fg_pp
+
+        ckpts = [
+            p for p in fg_core.CKPT_DIR.glob("finite_graph_v4_seed*.pt")
+            if "_ep" not in p.stem
+        ]
+        if not ckpts:
+            return {"ok": False, "error": "No trained Finite Graph v4 checkpoint found — train once first."}
+        ckpt = max(ckpts, key=lambda p: p.stat().st_mtime)
+
+        digest = ThreeDFieldDigester({"hyperparams": req.digester_hp}).execute({})
+        split_hp = {**req.split_hp, "data_kind": "3d_field", "fit_stats": False}
+        split = DatasetSplit(split_hp).execute(digest)
+        test_chunks = split["test_chunks"]
+        if not test_chunks:
+            return {"ok": False, "error": "The dataset split has no test chunks."}
+
+        idx = max(0, min(req.case_index, len(test_chunks) - 1))
+        chunk_path = test_chunks[idx].path
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        out = fg_pp.render_case_video(
+            "fg4", chunk_path.stem,
+            plane=req.plane, slice_idx=req.slice_idx, quantity=req.quantity,
+            device=device, ckpt_path=ckpt, fmt="gif", data_dir=chunk_path.parent,
+            theme=req.theme, layout=req.layout, use_cache=not req.force,
+        )
+        return {
+            "ok": True, "video_file": out.name, "case": chunk_path.stem,
+            "video_version": int(out.stat().st_mtime),
+            "checkpoint": ckpt.name, "n_test_chunks": len(test_chunks),
+        }
+    except Exception as exc:
+        logger.error("Field slice video failed:\n%s", traceback.format_exc())
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        _release_gpu_memory()
 
 
 if __name__ == "__main__":

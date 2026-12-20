@@ -28,6 +28,8 @@ class FieldSliceVideo:
         self._plane: str = str(hp.get("plane", "xz"))
         self._slice_idx: int = int(hp.get("slice_idx", 1))
         self._quantity: str = str(hp.get("quantity", "velocity_magnitude"))
+        self._theme: str = str(hp.get("theme", "dark"))
+        self._layout: str = str(hp.get("layout", "row"))
 
     def execute(self, inputs: dict[str, Any]) -> dict[str, Any]:
         import torch
@@ -62,6 +64,12 @@ class FieldSliceVideo:
             ckpt_path=ckpt_path,
             fmt="gif",
             data_dir=chunk_path.parent,
+            theme=self._theme,
+            layout=self._layout,
         )
         logger.info("Field Slice Video: rendered %s", video_path)
-        return {"video_file": video_path.name, "case": case}
+        return {
+            "video_file": video_path.name,
+            "case": case,
+            "video_version": int(video_path.stat().st_mtime),
+        }

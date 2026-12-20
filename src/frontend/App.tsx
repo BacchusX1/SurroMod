@@ -253,6 +253,7 @@ function ErrorBanner() {
 
 function Toolbar({ onSave }: { onSave: () => void }) {
   const running = useStore((s) => s.pipelineRunning);
+  const resumable = useStore((s) => s.pipelineResumable);
   const stopping = useStore((s) => s.pipelineStopping);
   const labels = useStore((s) => s.showConnectionLabels);
   const outputOpen = useStore((s) => s.outputPanelOpen);
@@ -302,8 +303,8 @@ function Toolbar({ onSave }: { onSave: () => void }) {
           />
         ) : null}
         <ToolButton
-          icon={running ? 'loader' : 'play'}
-          label={running ? 'Running…' : 'Run'}
+          icon={running ? 'loader' : resumable ? 'refresh' : 'play'}
+          label={running ? 'Running…' : resumable ? 'Run again' : 'Run'}
           variant="run"
           onClick={store.runPipeline}
           disabled={running || empty}

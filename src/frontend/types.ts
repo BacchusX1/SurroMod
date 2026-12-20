@@ -234,6 +234,8 @@ export interface TrainedModelResult {
 export interface VideoResult {
   video_file: string;
   case: string;
+  /** File mtime — cache-buster so a re-render replaces the shown image. */
+  video_version?: number;
 }
 
 export type NodeResult =

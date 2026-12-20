@@ -30,9 +30,21 @@ def build_directional_graphs_np(
     nbrs_pool: np.ndarray,    # (N, K_pool) int64
     k: int = 64,
     chunk_size: int = 10000,
+    centres: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
-    """Build isotropic / upstream / downstream neighbour arrays."""
-    N = pos.shape[0]
+    """Build isotropic / upstream / downstream neighbour arrays.
+
+    By default every point is a centre and ``nbrs_pool`` has one row per
+    point. With ``centres`` (global point indices) only those points are
+    processed and ``nbrs_pool`` holds one row per centre; neighbour indices
+    and the returned ``node_ids`` are global either way.
+    """
+    if centres is None:
+        centres = np.arange(pos.shape[0], dtype=np.int64)
+    c_pos = pos[centres]
+    v_t4 = v_t4[centres]
+    airfoil_mask = airfoil_mask[centres]
+    N = centres.shape[0]
     K_pool = nbrs_pool.shape[1]
     speed = np.linalg.norm(v_t4, axis=1)
 
@@ -57,7 +69,7 @@ def build_directional_graphs_np(
         n = end - start
 
         nb = nbrs_pool[sl]
-        dp = pos[nb] - pos[sl, None, :]
+        dp = pos[nb] - c_pos[sl, None, :]
         dist = np.linalg.norm(dp, axis=2)
         proj = np.einsum("nki,ni->nk", dp, v_hat[sl])
 
@@ -83,7 +95,7 @@ def build_directional_graphs_np(
     down_valid[stagnation] = True
 
     valid = candidate & up_valid & down_valid
-    node_ids = np.where(valid)[0].astype(np.int64)
+    node_ids = centres[valid].astype(np.int64)
     return {
         "iso": iso_all[valid],
         "up": up_all[valid],

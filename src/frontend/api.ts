@@ -109,14 +109,14 @@ export const loadWorkflowFile = (file: File) =>
 // ─── Pipeline ───────────────────────────────────────────────────────────────
 
 export const startPipeline = (
-  payload: { nodes: SerializedNode[]; edges: SerializedEdge[]; seed: number | null },
+  payload: { nodes: SerializedNode[]; edges: SerializedEdge[]; seed: number | null; resume?: boolean },
   signal: AbortSignal,
 ) => request<{ job_id: string }>('/api/pipeline/run', postJson(payload, signal));
 
 export type PollResult =
   | { status: 'running' }
   | { status: 'cancelled' }
-  | { status: 'error'; error: string }
+  | { status: 'error'; error: string; resumable?: boolean }
   | { status: 'done'; node_results: Record<string, NodeResult>; elapsed_s: number };
 
 export const pollPipeline = (jobId: string, signal: AbortSignal) =>
@@ -133,7 +133,24 @@ export const exportCode = (payload: {
 }) => request<{ output_path: string }>('/api/pipeline/export', postJson(payload));
 
 /** URL of a rendered report file (e.g. Field Slice Video gif). */
-export const reportUrl = (file: string) => `/api/reports/${encodeURIComponent(file)}`;
+export const reportUrl = (file: string, version?: number) =>
+  `/api/reports/${encodeURIComponent(file)}${version ? `?v=${version}` : ''}`;
+
+export const renderSliceVideo = (payload: {
+  digester_hp: Record<string, unknown>;
+  split_hp: Record<string, unknown>;
+  case_index: number;
+  plane: string;
+  slice_idx: number;
+  quantity: string;
+  theme: string;
+  layout: string;
+  force: boolean;
+}) =>
+  request<{ video_file: string; case: string; video_version: number; checkpoint: string; n_test_chunks: number }>(
+    '/api/postprocess/field-slice-video',
+    postJson(payload),
+  );
 
 // ─── Agent-based HP tuning ──────────────────────────────────────────────────
 

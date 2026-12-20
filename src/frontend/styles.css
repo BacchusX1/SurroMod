@@ -1408,11 +1408,22 @@ select.input {
   overflow-wrap: anywhere;
 }
 
+.slice-video {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 .plot-img {
   display: block;
   width: 100%;
   border-radius: var(--radius-sm);
   background: #fff;
+}
+
+.plot-img--themed {
+  background: var(--surface);
 }
 
 .plot-grid {

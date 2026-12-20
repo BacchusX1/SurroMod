@@ -16,7 +16,7 @@ Built with React / React Flow (frontend) and Python / FastAPI (backend).
 
 ## Training and evaluating a graph based transient 3d-field prediction model (learns/predicts deltas from last timestep)
 
-![Finite Graph v4 modelling architecture](./doc/pics/finitegraph.png)
+![Finite Graph v4 modelling architecture](./doc/pics/finitegraph_2.png)
 
 ## Quick Start
 
