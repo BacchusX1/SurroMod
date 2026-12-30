@@ -16,8 +16,6 @@ Built with React / React Flow (frontend) and Python / FastAPI (backend).
 
 ## Training and evaluating a graph based transient 3d-field prediction model (learns/predicts deltas from last timestep)
 
-![Finite Graph v4 modelling architecture](./doc/pics/finitegraph_2.png)
-
 ![SurroMod canvas with a Finite Graph v4 pipeline and its slice video](./doc/pics/finitegraph_3.png)
 
 ## Field-Prediction Benchmarks
