@@ -55,7 +55,7 @@ class FieldSliceVideo:
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
         video_path = fg_pp.render_case_video(
-            "fg4",
+            str(inputs.get("model_key") or "fg4"),
             case,
             plane=self._plane,
             slice_idx=self._slice_idx,

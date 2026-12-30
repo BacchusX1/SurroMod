@@ -1,9 +1,34 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import useStore from '../../store';
 import * as api from '../../api';
+import { checkpointKey } from '../../catalog';
 import type { HyperParams, SurroNodeData, VideoResult } from '../../types';
 
 type Layout = 'row' | 'column';
+
+/** Checkpoint key of the field-model regressor feeding this node (searching upstream). */
+function upstreamModelKey(
+  id: string,
+  nodes: { id: string; data: { category: string; model?: string } }[],
+  edges: { source: string; target: string }[],
+): string | undefined {
+  const seen = new Set<string>();
+  const stack = [id];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    for (const e of edges) {
+      if (e.target !== cur || seen.has(e.source)) continue;
+      seen.add(e.source);
+      const n = nodes.find((x) => x.id === e.source);
+      if (n?.data.category === 'regressor' && n.data.model) {
+        const key = checkpointKey[n.data.model as keyof typeof checkpointKey];
+        if (key) return key;
+      }
+      stack.push(e.source);
+    }
+  }
+  return undefined;
+}
 
 /**
  * Renders the slice video straight from the newest trained checkpoint, so after a
@@ -14,6 +39,7 @@ export default function SliceVideoSection({ id, hyperparams }: { id: string; hyp
   const theme = useStore((s) => s.theme);
   const updateNodeData = useStore((s) => s.updateNodeData);
   const nodes = useStore((s) => s.nodes);
+  const edges = useStore((s) => s.edges);
   const runResult = useStore((s) => s.nodeResults[id]) as VideoResult | undefined;
   const layout = (hyperparams.layout === 'column' ? 'column' : 'row') as Layout;
 
@@ -51,6 +77,7 @@ export default function SliceVideoSection({ id, hyperparams }: { id: string; hyp
         theme,
         layout: opts.layout ?? layout,
         force: !!opts.force,
+        model_key: upstreamModelKey(id, nodes, edges),
       });
       if (mine !== seq.current) return;
       setBusy(false);
@@ -61,7 +88,7 @@ export default function SliceVideoSection({ id, hyperparams }: { id: string; hyp
       setShown({ video_file: res.video_file, case: res.case, video_version: res.video_version });
       setInfo(`${res.checkpoint} · test chunk ${res.case} of ${res.n_test_chunks}`);
     },
-    [nodes, hyperparams, theme, layout],
+    [nodes, edges, id, hyperparams, theme, layout],
   );
 
   // Pick up the last training automatically when the node is opened.

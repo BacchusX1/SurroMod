@@ -822,7 +822,7 @@ def report_file(file_name: str) -> Response:
     path = (REPORTS_DIR / file_name).resolve()
     if path.parent != REPORTS_DIR.resolve() or not path.is_file():
         return Response(content="Not found", status_code=404)
-    media = "image/gif" if path.suffix == ".gif" else "application/octet-stream"
+    media = {".gif": "image/gif", ".html": "text/html; charset=utf-8"}.get(path.suffix, "application/octet-stream")
     return Response(
         content=path.read_bytes(), media_type=media,
         headers={"Cache-Control": "no-cache"},
@@ -839,6 +839,7 @@ class FieldSliceVideoRequest(BaseModel):
     theme: str = "dark"
     layout: str = "row"
     force: bool = False
+    model_key: str = ""   # checkpoint prefix, e.g. 'dnn'; '' = newest
 
 
 @app.post("/api/postprocess/field-slice-video")
@@ -857,8 +858,9 @@ def field_slice_video(req: FieldSliceVideoRequest) -> dict[str, Any]:
         from src.backend.finite_graph import core as fg_core
         from src.backend.finite_graph import postprocess as fg_pp
 
+        prefix = re.sub(r"[^a-z0-9_]", "", req.model_key.lower()) or "*"
         ckpts = [
-            p for p in fg_core.CKPT_DIR.glob("finite_graph_v4_seed*.pt")
+            p for p in fg_core.CKPT_DIR.glob(f"{prefix}_seed*.pt")
             if "_ep" not in p.stem
         ]
         if not ckpts:
@@ -876,7 +878,7 @@ def field_slice_video(req: FieldSliceVideoRequest) -> dict[str, Any]:
         chunk_path = test_chunks[idx].path
         device = "cuda" if torch.cuda.is_available() else "cpu"
         out = fg_pp.render_case_video(
-            "fg4", chunk_path.stem,
+            ckpt.name.split("_seed")[0], chunk_path.stem,
             plane=req.plane, slice_idx=req.slice_idx, quantity=req.quantity,
             device=device, ckpt_path=ckpt, fmt="gif", data_dir=chunk_path.parent,
             theme=req.theme, layout=req.layout, use_cache=not req.force,
@@ -888,6 +890,85 @@ def field_slice_video(req: FieldSliceVideoRequest) -> dict[str, Any]:
         }
     except Exception as exc:
         logger.error("Field slice video failed:\n%s", traceback.format_exc())
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    finally:
+        _release_gpu_memory()
+
+
+@app.get("/api/field-models/summaries")
+def field_model_summaries(keys: str = "", slim: bool = False) -> dict[str, Any]:
+    """Run summaries (history, metrics, diagnostics) of the newest checkpoint per model key."""
+    from src.backend.finite_graph.run_summary import load_run_summary
+
+    out: dict[str, Any] = {}
+    for k in [re.sub(r"[^a-z0-9_]", "", k.lower()) for k in keys.split(",") if k.strip()]:
+        s = load_run_summary(k)
+        if s and slim and s.get("diagnostics"):
+            s["diagnostics"] = {a: b for a, b in s["diagnostics"].items() if a != "per_chunk"}
+        out[k] = s
+    return {"ok": True, "summaries": out}
+
+
+class SliceFramesRequest(BaseModel):
+    digester_hp: dict[str, Any] = {}
+    split_hp: dict[str, Any] = {}
+    case_index: int = 0
+    plane: str = "xz"
+    resolution: int = 3
+    slice_idx: int = 1
+    quantity: str = "velocity_magnitude"
+    time_step: int = 4
+    theme: str = "dark"
+    layout: str = "row"
+    model_keys: list[str] = []
+
+
+@app.post("/api/postprocess/field-slice-frames")
+def field_slice_frames(req: SliceFramesRequest) -> dict[str, Any]:
+    """One still frame (GT | prediction | error) per model for a chosen test case,
+    slice and forecast step. Predictions are cached, so scrubbing is fast."""
+    try:
+        import base64
+
+        import imageio.v3 as iio
+        import torch
+
+        from src.backend.data_digester.three_d_data_digester import ThreeDFieldDigester
+        from src.backend.feature_engineering.dataset_split import DatasetSplit
+        from src.backend.finite_graph import core as fg_core
+        from src.backend.finite_graph import postprocess as fg_pp
+
+        digest = ThreeDFieldDigester({"hyperparams": req.digester_hp}).execute({})
+        split = DatasetSplit({**req.split_hp, "data_kind": "3d_field", "fit_stats": False}).execute(digest)
+        test_chunks = split["test_chunks"]
+        if not test_chunks:
+            return {"ok": False, "error": "The dataset split has no test chunks."}
+        idx = max(0, min(req.case_index, len(test_chunks) - 1))
+        ref = test_chunks[idx]
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        res = max(1, min(int(req.resolution), 15))
+        frames, errors = [], {}
+        for key in [re.sub(r"[^a-z0-9_]", "", k.lower()) for k in req.model_keys]:
+            ckpts = [p for p in fg_core.CKPT_DIR.glob(f"{key}_seed*.pt") if "_ep" not in p.stem]
+            if not ckpts:
+                errors[key] = "no checkpoint"
+                continue
+            ckpt = max(ckpts, key=lambda p: p.stat().st_mtime)
+            try:
+                arr = fg_pp.render_case_video(
+                    key, ref.path.stem, plane=req.plane, slice_idx=max(0, min(req.slice_idx, res - 1)),
+                    resolution=res, quantity=req.quantity, device=device, ckpt_path=ckpt,
+                    data_dir=ref.path.parent, theme=req.theme, layout=req.layout,
+                    frame_indices=[req.time_step], return_frames=True,
+                )[0]
+                png = iio.imwrite("<bytes>", arr, extension=".png")
+                frames.append({"model_key": key, "png": "data:image/png;base64," + base64.b64encode(png).decode()})
+            except Exception as exc:
+                errors[key] = f"{type(exc).__name__}: {exc}"
+        return {"ok": True, "case": ref.path.stem, "n_test_chunks": len(test_chunks),
+                "case_names": [c.path.stem for c in test_chunks], "frames": frames, "errors": errors}
+    except Exception as exc:
+        logger.error("Field slice frames failed:\n%s", traceback.format_exc())
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     finally:
         _release_gpu_memory()

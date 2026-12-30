@@ -324,6 +324,10 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
         if model == "FiniteGraphV4":
             from src.backend.predictors.regressors.finite_graph_v4 import FiniteGraphV4
             return FiniteGraphV4(node_data.get("hyperparams", {}), seed=seed)
+        from src.backend.predictors.regressors.field_models import MODEL_SPECS
+        if model in MODEL_SPECS:
+            from src.backend.predictors.regressors.field_models import FieldModelRegressor
+            return FieldModelRegressor(model, node_data.get("hyperparams", {}), seed=seed)
         from src.backend.predictors.model_base import ModelBase
         # Ensure all regressor subclasses are registered
         import src.backend.predictors.regressors.mlp  # noqa: F401
@@ -356,6 +360,14 @@ def _build_executor(node_data: dict[str, Any], seed: int | None = None) -> Any:
         if pp_kind == "field_slice_video":
             from src.backend.postprocessing.field_slice_video import FieldSliceVideo
             return FieldSliceVideo(hp)
+        if pp_kind in ("training_explorer", "error_explorer", "slice_explorer"):
+            from src.backend.postprocessing import explorers
+            return {"training_explorer": explorers.TrainingExplorer,
+                    "error_explorer": explorers.ErrorExplorer,
+                    "slice_explorer": explorers.SliceExplorer}[pp_kind](hp)
+        if pp_kind == "benchmark_report":
+            from src.backend.postprocessing.benchmark_report import BenchmarkReport
+            return BenchmarkReport(hp)
         raise ValueError(f"Unsupported postprocessing kind: {pp_kind}")
 
     raise ValueError(f"Unsupported node category: {category}")
@@ -803,6 +815,24 @@ def run_pipeline(
         merged_inputs = _merge_upstream_outputs(upstream_dicts)
 
         executor = _build_executor(data, seed=seed)
+        if getattr(executor, "_consumes_regressors", False):
+            # Benchmark-style nodes need every upstream model separately.
+            models = []
+            for uid in up_ids:
+                uo = outputs.get(uid)
+                if isinstance(uo, dict) and uo.get("ckpt_path"):
+                    ud = node_map[uid].get("data", node_map[uid])
+                    key = uo.get("model_key") or "finite_graph_v4"
+                    models.append({
+                        "node_id": uid,
+                        "label": str(ud.get("label") or ud.get("model") or uid),
+                        "hyperparams": ud.get("hyperparams"),
+                        **{k: uo.get(k) for k in (
+                            "metrics", "training_history", "ckpt_path", "n_params",
+                            "train_seconds", "infer_ms_per_chunk", "diagnostics")},
+                        "model_key": key,
+                    })
+            merged_inputs = {**merged_inputs, "models": models}
         out = executor.execute(merged_inputs)
         outputs[nid] = out
         results[nid] = out

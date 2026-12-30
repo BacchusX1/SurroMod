@@ -34,6 +34,7 @@ import hashlib
 import logging
 import random
 import zipfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 from scipy.spatial import cKDTree
+
+from src.backend.finite_graph import ahmed
 
 logger = logging.getLogger(__name__)
 
@@ -458,6 +461,11 @@ def fit_stats(chunks: list[ChunkRef], max_files: int = 20) -> Stats:
     sample = rng.sample(chunks, min(len(chunks), max_files))
     feats, resids = [], []
     for c in sample:
+        if ahmed.is_ahmed(c.path):
+            a = _chunk_arrays(c)
+            feats.append(a["features"])
+            resids.append(a["targets"].reshape(-1, 3))
+            continue
         d = dict(np.load(c.path))
         feats.append(build_features(d, c.sim))
         resids.append(build_targets(d).reshape(-1, 3))
@@ -498,27 +506,95 @@ class ChunkTensors:
     pressure_out: torch.Tensor       # (5, N)  GT pressure at output timesteps
 
 
-def load_chunk(c: ChunkRef, device: torch.device | str = "cpu") -> ChunkTensors:
-    d = dict(np.load(c.path))
-    feats = build_features(d, c.sim)
-    targets = build_targets(d)
-    geom = compute_wall_geometry(d["pos"], d["idcs_airfoil"], c.sim)
+CHUNK_CACHE_DIR = SURROMOD_ROOT / "proj_dir" / "chunk_cache"
+# Bump when build_features / build_targets / compute_wall_geometry change.
+CHUNK_CACHE_VERSION = 1
 
-    N = d["pos"].shape[0]
-    mask = torch.zeros(N, dtype=torch.bool)
-    mask[d["idcs_airfoil"]] = True
 
-    to = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(device)
+def _chunk_arrays(c: ChunkRef) -> dict[str, np.ndarray]:
+    """Preprocessed numpy arrays of one chunk (disk-cached: the feature build
+    and kNN take ~0.25 s per chunk, far more than a GPU step)."""
+    f = CHUNK_CACHE_DIR / f"{c.path.stem}.v{CHUNK_CACHE_VERSION}.npz"
+    try:
+        if f.is_file() and f.stat().st_mtime >= c.path.stat().st_mtime:
+            with np.load(f) as z:
+                return {k: z[k] for k in z.files}
+    except Exception:  # corrupt / half-written file → rebuild
+        pass
+    if ahmed.is_ahmed(c.path):
+        arrs = ahmed.build_arrays(c.path, KNN_K)
+    else:
+        d = dict(np.load(c.path))
+        geom = compute_wall_geometry(d["pos"], d["idcs_airfoil"], c.sim)
+        mask = np.zeros(d["pos"].shape[0], dtype=bool)
+        mask[d["idcs_airfoil"]] = True
+        arrs = {
+            "pos": d["pos"].astype(np.float32),
+            "features": np.ascontiguousarray(build_features(d, c.sim)),
+            "targets": np.ascontiguousarray(build_targets(d)),
+            "v_t4": d["velocity_in"][4].astype(np.float32),
+            "airfoil_mask": mask,
+            "nbrs": geom["nbrs"].astype(np.int32),
+            "pressure_out": d["pressure"][5:].astype(np.float32),
+        }
+    try:
+        CHUNK_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
+        with open(tmp, "wb") as fh:
+            np.savez(fh, **arrs)
+        os.replace(tmp, f)
+    except OSError:
+        pass
+    return arrs
+
+
+def _to_tensors(c: ChunkRef, a: dict[str, np.ndarray], device) -> "ChunkTensors":
+    to = lambda x, dt=None: torch.from_numpy(np.ascontiguousarray(x)).to(device) if dt is None \
+        else torch.from_numpy(np.ascontiguousarray(x)).to(device=device, dtype=dt)
     return ChunkTensors(
         sim=c.sim, chunk=c.chunk,
-        pos=to(d["pos"].astype(np.float32)),
-        features=to(feats),
-        targets=to(targets),
-        v_t4=to(d["velocity_in"][4].astype(np.float32)),
-        airfoil_mask=mask.to(device),
-        nbrs=to(geom["nbrs"].astype(np.int64)),
-        pressure_out=to(d["pressure"][5:].astype(np.float32)),
+        pos=to(a["pos"]), features=to(a["features"]), targets=to(a["targets"]),
+        v_t4=to(a["v_t4"]), airfoil_mask=to(a["airfoil_mask"]),
+        nbrs=to(a["nbrs"], torch.int64), pressure_out=to(a["pressure_out"]),
     )
+
+
+def load_chunk(c: ChunkRef, device: torch.device | str = "cpu") -> ChunkTensors:
+    return _to_tensors(c, _chunk_arrays(c), device)
+
+
+def iter_chunks(chunks, device, workers: int = 4, ahead: int = 6):
+    """Yield ``(chunk_ref, ChunkTensors)`` in order while worker threads load
+    the next chunks from the cache / disk in the background."""
+    from concurrent.futures import ThreadPoolExecutor
+    chunks = list(chunks)
+    if not chunks:
+        return
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        pending = [ex.submit(_chunk_arrays, c) for c in chunks[:ahead]]
+        nxt = len(pending)
+        for i, c in enumerate(chunks):
+            arrs = pending[i].result()
+            if nxt < len(chunks):
+                pending.append(ex.submit(_chunk_arrays, chunks[nxt]))
+                nxt += 1
+            pending[i] = None
+            yield c, _to_tensors(c, arrs, device)
+
+
+def warm_chunk_cache(chunks, workers: int = 8) -> None:
+    """Build every missing cache file in parallel (processes)."""
+    todo = [c for c in chunks if not (CHUNK_CACHE_DIR / f"{c.path.stem}.v{CHUNK_CACHE_VERSION}.npz").is_file()]
+    if not todo:
+        return
+    logger.info("chunk cache: building %d / %d chunks with %d workers…", len(todo), len(list(chunks)), workers)
+    from concurrent.futures import ProcessPoolExecutor
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        list(ex.map(_chunk_arrays_noret, todo, chunksize=4))
+
+
+def _chunk_arrays_noret(c: ChunkRef) -> None:
+    _chunk_arrays(c)
 
 
 def normalise_features(features: torch.Tensor, stats: Stats) -> torch.Tensor:
@@ -756,8 +832,7 @@ def evaluate(
     model.eval()
     use_amp = amp and torch.device(device).type == "cuda"
     totals = {"mse": 0.0, "mae": 0.0, "rel_l2": 0.0, "n": 0}
-    for c in chunks:
-        ct = load_chunk(c, device)
+    for c, ct in iter_chunks(chunks, device):
         with torch.autocast(device_type="cuda", dtype=torch.bfloat16, enabled=use_amp):
             out_norm = _forward_chunk(model, ct, stats)
         out_norm = out_norm.float()
@@ -799,8 +874,14 @@ def train(
     seed: int = 0,
     train_nodes_per_step: int = 0,
     max_val_chunks: int = 0,
+    train_eval_chunks: int = 0,
+    time_budget_s: float = 0.0,
 ) -> dict:
     """Train one model. Returns a history dict.
+
+    History keys (one entry per finished epoch): ``train_loss``, ``val``
+    (metrics dict), ``train_eval`` (metrics on a fixed train subset, comparable
+    to ``val``), ``lr``, ``epoch_seconds``, ``grad_norm``, ``elapsed_seconds``.
 
     Parameters
     ----------
@@ -827,6 +908,12 @@ def train(
     early_stopping_patience
         Stop training if val rel_l2 has not improved for this many epochs.
         0 disables early stopping.
+    train_eval_chunks
+        Also evaluate this many fixed *train* chunks every epoch (same metric
+        as validation) to expose the generalisation gap. 0 disables.
+    time_budget_s
+        Hard wall-clock limit for the training loop (0 = none). No new epoch
+        is started if the next one would not fit; the best checkpoint stays.
     train_nodes_per_step
         Train on this many randomly sampled points of each chunk instead of
         the whole field (needs a model with ``forward_sampled``). Memory per
@@ -874,7 +961,11 @@ def train(
     if max_val_chunks and len(val_chunks) > max_val_chunks:
         val_chunks = random.Random(seed).sample(list(val_chunks), max_val_chunks)
         logger.info("train: validating on %d fixed val chunks per epoch.", len(val_chunks))
-    history = {"train_loss": [], "val": []}
+    train_eval_set = random.Random(seed + 1).sample(list(train_chunks), min(train_eval_chunks, len(train_chunks))) \
+        if train_eval_chunks > 0 else []
+    history = {"train_loss": [], "val": [], "train_eval": [], "lr": [], "epoch_seconds": [],
+               "grad_norm": [], "elapsed_seconds": [], "stopped_by": "epochs"}
+    t_start = time.time()
     best_val = math.inf
     patience_counter = 0
     n_steps = len(train_chunks)
@@ -891,11 +982,17 @@ def train(
         running_mom = 0.0
         running_ens = 0.0
         running_total = 0.0
+        running_gn = 0.0
         opt.zero_grad(set_to_none=True)
         t0 = time.time()
+        if time_budget_s > 0 and epoch > 0:
+            mean_ep = (time.time() - t_start) / epoch
+            if time.time() - t_start + mean_ep > time_budget_s:
+                history["stopped_by"] = "time_budget"
+                logger.info("train: time budget of %.0fs reached after %d epochs — stopping.", time_budget_s, epoch)
+                break
 
-        for step, c in enumerate(order):
-            ct = load_chunk(c, device)
+        for step, (c, ct) in enumerate(iter_chunks(order, device)):
 
             with torch.autocast(
                 device_type="cuda", dtype=amp_dtype, enabled=use_amp,
@@ -903,7 +1000,7 @@ def train(
                 if sampling:
                     out_norm, idx = model.forward_sampled(
                         normalise_features(ct.features, stats), ct.pos,
-                        train_nodes_per_step, node_rng,
+                        train_nodes_per_step, node_rng, nbrs=ct.nbrs,
                     )
                     tgt_norm = (ct.targets[:, idx] - stats.resid_mean) / stats.resid_std
                     wall = ct.features[idx, WALL_DIST_CH]
@@ -936,7 +1033,8 @@ def train(
             (loss / grad_accum).backward()
 
             if (step + 1) % grad_accum == 0:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                gn = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                running_gn += float(gn)
                 opt.step()
                 sched.step()
                 opt.zero_grad(set_to_none=True)
@@ -972,6 +1070,12 @@ def train(
         val_m = evaluate(model, val_chunks, stats, device, amp=use_amp) if val_chunks else {}
         history["train_loss"].append(avg_data)
         history["val"].append(val_m)
+        history["lr"].append(float(opt.param_groups[0]["lr"]))
+        history["grad_norm"].append(running_gn / max(len(order) // max(grad_accum, 1), 1))
+        history["epoch_seconds"].append(time.time() - t0)
+        history["train_eval"].append(
+            evaluate(model, train_eval_set, stats, device, amp=use_amp) if train_eval_set else {})
+        history["elapsed_seconds"].append(time.time() - t_start)
 
         if epoch % log_every == 0:
             took = time.time() - t0
@@ -1012,6 +1116,7 @@ def train(
                 f"(no improvement for {early_stopping_patience} epochs, "
                 f"best val rel_l2={best_val:.4f})",
             )
+            history["stopped_by"] = "early_stopping"
             break
 
     if ckpt_path_obj and not val_chunks:

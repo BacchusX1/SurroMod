@@ -640,6 +640,7 @@ class FiniteGraphInferenceWrapperV4(nn.Module):
         pos: torch.Tensor,
         n_nodes: int,
         rng: np.random.Generator,
+        **_,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Predict for a random subset of ``n_nodes`` centre points.
 

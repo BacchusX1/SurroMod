@@ -41,6 +41,8 @@ class ThreeDFieldDigester(DataDigester):
     def execute(self, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
         if self._format_mode == "Warped-IFW":
             return self._execute_warped_ifw()
+        if self._format_mode in ("AhmedML-Surface", "AhmedML-Volume"):
+            return self._execute_ahmedml(self._format_mode.split("-")[1].lower())
         raise ValueError(
             f"ThreeDFieldDigester: format_mode '{self._format_mode}' "
             f"is not supported."
@@ -79,6 +81,32 @@ class ThreeDFieldDigester(DataDigester):
             "n_chunks": len(chunks),
             "n_simulations": len(sims),
             "geometries": geometries,
+        }
+
+    def _execute_ahmedml(self, domain: str) -> dict[str, Any]:
+        """AhmedML: one chunk per CFD case (``run_<i>_<domain>.npz``, see finite_graph.ahmed)."""
+        from src.backend.finite_graph import ahmed, core as fg_core
+
+        data_dir = Path(self._data_dir).expanduser() if self._data_dir else fg_core.SURROMOD_ROOT / "data" / "ahmedml"
+        if not data_dir.is_absolute():
+            data_dir = (fg_core.SURROMOD_ROOT / data_dir).resolve()
+        if not (data_dir / "scalars.csv").is_file():
+            raise FileNotFoundError(
+                f"ThreeDFieldDigester[AhmedML]: {data_dir}/scalars.csv missing — run "
+                "`python scripts/ahmedml_fetch.py scalars` and `... surface --runs 1-150` first."
+            )
+        chunks = ahmed.list_ahmed_chunks(data_dir, domain)
+        if not chunks:
+            raise RuntimeError(
+                f"ThreeDFieldDigester[AhmedML-{domain}]: no run_*_{domain}.npz in {data_dir} "
+                f"(`python scripts/ahmedml_fetch.py {domain} --runs 1-150`)."
+            )
+        geoms = sorted({c.geometry for c in chunks})
+        logger.info("ThreeDFieldDigester[AhmedML-%s]: %d cases, slant bins %s", domain, len(chunks), geoms)
+        return {
+            "chunks": chunks, "data_kind": "3d_field", "format_mode": self._format_mode,
+            "task": f"ahmed-{domain}", "data_dir": str(data_dir), "n_chunks": len(chunks),
+            "n_simulations": len(chunks), "geometries": geoms,
         }
 
     @staticmethod

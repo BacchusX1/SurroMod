@@ -200,9 +200,10 @@ class DatasetSplit:
         sims = sorted({c.sim for c in chunks})
 
         # Group by geometry for stratification
+        geom_of = {c.sim: c.geometry for c in chunks}
         by_geom: dict[str, list[str]] = {}
         for s in sims:
-            by_geom.setdefault(s.split("_")[0], []).append(s)
+            by_geom.setdefault(geom_of.get(s, s.split("_")[0]), []).append(s)
 
         rng = random.Random(seed)
         for lst in by_geom.values():

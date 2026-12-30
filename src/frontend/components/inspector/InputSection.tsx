@@ -91,12 +91,12 @@ export default function InputSection({ id, data }: { id: string; data: InputNode
       <Section title="Dataset">
         <Field label="Format">
           {(fid) => (
-            <select id={fid} className="input" value={String(hp.format_mode ?? 'Warped-IFW')} onChange={(e) => setHp('format_mode', e.target.value)}>
+            <select id={fid} className="input" value={String(hp.format_mode ?? 'Warped-IFW')} onChange={(e) => patch({ hyperparams: { ...hp, format_mode: e.target.value, data_dir: e.target.value.startsWith('AhmedML') ? 'data/ahmedml' : 'data/warped-ifw' } })}>
               {selectOptions.format_mode.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           )}
         </Field>
-        <Field label="Data directory" hint="Folder of {geometry}_{sim}-{chunk}.npz files, relative to the project root.">
+        <Field label="Data directory" hint="Warped-IFW: {geometry}_{sim}-{chunk}.npz chunks. AhmedML: run_<i>_surface.npz / run_<i>_volume.npz + scalars.csv (python scripts/ahmedml_fetch.py). Relative to the project root.">
           {(fid) => (
             <input id={fid} className="input input--mono" type="text" placeholder="data/warped-ifw"
               value={String(hp.data_dir ?? '')} onChange={(e) => setHp('data_dir', e.target.value)} />

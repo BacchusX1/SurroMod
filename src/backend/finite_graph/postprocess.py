@@ -89,9 +89,16 @@ MODEL_REGISTRY = {
 def load_model(
     name: str, device: str, ckpt_path: Path | str | None = None,
 ) -> tuple[torch.nn.Module, core.Stats]:
-    cls, default_ckpt = MODEL_REGISTRY[name]
+    cls, default_ckpt = MODEL_REGISTRY.get(name, MODEL_REGISTRY["fg4"])
     if ckpt_path is None:
         ckpt_path = core.CKPT_DIR / default_ckpt
+    if ckpt_path is not None and Path(ckpt_path).is_file():
+        from .models.baselines import CLASS_BY_NAME
+        saved = torch.load(ckpt_path, map_location="cpu", weights_only=False).get("model_class")
+        if saved in CLASS_BY_NAME:
+            model, stats = core.load_ckpt_and_build(ckpt_path, CLASS_BY_NAME[saved], device=device)
+            model.eval()
+            return model, stats
     if cls is FiniteGraphModelV4:
         # Checkpoints are saved from the inference wrapper: its config holds the
         # model kwargs plus wrapper kwargs, and its weights carry a "model." prefix.
@@ -202,6 +209,9 @@ def _render_frame_themed(
     return frame
 
 
+_PRED_CACHE: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+
+
 def render_case_video(
     model_name: str,
     case: str,
@@ -221,7 +231,9 @@ def render_case_video(
     theme: str = "dark",
     layout: str = "row",
     use_cache: bool = False,
-) -> Path:
+    frame_indices: list[int] | None = None,
+    return_frames: bool = False,
+) -> Path | list[np.ndarray]:
     """Render a single-case comparison video and return the output path.
 
     ``theme`` is ``"dark"`` or ``"light"``; ``layout`` is ``"row"`` (panels side
@@ -234,7 +246,7 @@ def render_case_video(
         raise ValueError(f"unknown layout {layout!r}")
     ext0 = fmt.lstrip(".").lower()
     out0 = Path(out_dir) / f"{model_name}_{case}_{plane}_s{slice_idx}_{quantity}_{theme}_{layout}.{ext0}"
-    if use_cache and out0.is_file() and ckpt_path and out0.stat().st_mtime > Path(ckpt_path).stat().st_mtime:
+    if use_cache and not return_frames and out0.is_file() and ckpt_path and out0.stat().st_mtime > Path(ckpt_path).stat().st_mtime:
         return out0
 
     # Locate the chunk
@@ -246,10 +258,18 @@ def render_case_video(
         raise ValueError(f"Chunk '{case}' not found in {data_dir}")
 
     # Inference
-    model, stats = load_model(model_name, device, ckpt_path=ckpt_path)
-    v_pred_t, v_true_t = core.predict_chunk(model, cref, stats, device=device)
-    v_pred = v_pred_t.numpy()                             # (5, N, 3)
-    v_true = v_true_t.numpy()
+    cache_key = (str(ckpt_path), Path(ckpt_path).stat().st_mtime if ckpt_path else 0.0, cref.path.name)
+    if cache_key in _PRED_CACHE:                          # interactive explorers re-render often
+        v_pred, v_true = _PRED_CACHE[cache_key]
+    else:
+        model, stats = load_model(model_name, device, ckpt_path=ckpt_path)
+        v_pred_t, v_true_t = core.predict_chunk(model, cref, stats, device=device)
+        v_pred = v_pred_t.numpy()                         # (5, N, 3)
+        v_true = v_true_t.numpy()
+        del model
+        _PRED_CACHE[cache_key] = (v_pred, v_true)
+        while len(_PRED_CACHE) > 8:
+            _PRED_CACHE.pop(next(iter(_PRED_CACHE)))
 
     raw = dict(np.load(cref.path))
     pos = raw["pos"]
@@ -294,7 +314,8 @@ def render_case_video(
     err_levels = np.linspace(0.0, 5.0, iso_levels)
 
     frames = []
-    for ti in range(n_frames):
+    for ti in (frame_indices if frame_indices is not None else range(n_frames)):
+        ti = max(0, min(int(ti), n_frames - 1))
         gt_vals = _scalar_field(gt_series[ti], quantity)[mask]
         pd_vals = _scalar_field(pred_series[ti], quantity)[mask]
         fgt = griddata(xy, gt_vals, (grid_h, grid_v), method="linear")
@@ -312,6 +333,8 @@ def render_case_video(
             _AX_NAMES[ax_h], _AX_NAMES[ax_v], quantity, theme, layout,
         ))
 
+    if return_frames:
+        return frames
     ext = fmt.lstrip(".").lower()
     if ext not in ("mp4", "gif"):
         raise ValueError(f"unsupported fmt {fmt!r} (use 'mp4' or 'gif')")

@@ -42,6 +42,8 @@ function nodeStatus(data: SurroNodeData, result: NodeResult | undefined): Status
     return null;
   }
   if (!result) return null;
+  if ('explorer' in result) return { tone: 'ok', text: `${result.models.length} models` };
+  if ('report_file' in result) return { tone: 'ok', text: `Report · ${result.models.length} models` };
   if ('video_file' in result) return { tone: 'ok', text: 'Video ready' };
   if ('multi_model' in result) return { tone: 'ok', text: `${result.model_results.length} models compared` };
   if ('per_label' in result) return { tone: 'ok', text: headlineMetric(result.metrics) ?? 'Evaluated' };

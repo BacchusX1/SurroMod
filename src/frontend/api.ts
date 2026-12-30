@@ -132,6 +132,21 @@ export const exportCode = (payload: {
   output_filename: string;
 }) => request<{ output_path: string }>('/api/pipeline/export', postJson(payload));
 
+export const fieldModelSummaries = (keys: string[], slim = false) =>
+  request<{ summaries: Record<string, import('./types').RunSummary | null> }>(
+    `/api/field-models/summaries?keys=${encodeURIComponent(keys.join(','))}&slim=${slim}`,
+  );
+
+export const sliceFrames = (payload: {
+  digester_hp: Record<string, unknown>; split_hp: Record<string, unknown>; case_index: number;
+  plane: string; resolution: number; slice_idx: number; quantity: string; time_step: number;
+  theme: string; layout: string; model_keys: string[];
+}) =>
+  request<{
+    case: string; n_test_chunks: number; case_names: string[];
+    frames: { model_key: string; png: string }[]; errors: Record<string, string>;
+  }>('/api/postprocess/field-slice-frames', postJson(payload));
+
 /** URL of a rendered report file (e.g. Field Slice Video gif). */
 export const reportUrl = (file: string, version?: number) =>
   `/api/reports/${encodeURIComponent(file)}${version ? `?v=${version}` : ''}`;
@@ -146,6 +161,7 @@ export const renderSliceVideo = (payload: {
   theme: string;
   layout: string;
   force: boolean;
+  model_key?: string;
 }) =>
   request<{ video_file: string; case: string; video_version: number; checkpoint: string; n_test_chunks: number }>(
     '/api/postprocess/field-slice-video',

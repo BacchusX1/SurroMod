@@ -52,7 +52,10 @@ class FlowForecastV4Validator:
             from src.backend.finite_graph import core as fg_core
 
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-            metric_table = fg_core.evaluate(wrapper.model, test_chunks, stats, device)
+            from src.backend.finite_graph.diagnostics import evaluate_detailed
+
+            metric_table, diag = evaluate_detailed(wrapper, test_chunks, stats, device)
+            inputs = {**inputs, "diagnostics": diag}
             recomputed = True
         else:
             raise ValueError(
@@ -80,4 +83,21 @@ class FlowForecastV4Validator:
     @staticmethod
     def summarize(out: dict[str, Any]) -> dict[str, Any]:
         """JSON-safe result for the frontend."""
-        return {"metrics": out["metric_table"], **out["validator_meta"]}
+        hist = out.get("training_history") or {}
+        from src.backend.finite_graph.training_utils import history_extras, learning_stats
+
+        return {
+            "kind": "flow_forecast",
+            "metrics": out["metric_table"],
+            "diagnostics": out.get("diagnostics"),       # incl. per-chunk rows
+            "learning": learning_stats(hist, out.get("diagnostics")),
+            "n_params": out.get("n_params"),
+            "train_seconds": out.get("train_seconds"),
+            "infer_ms_per_chunk": out.get("infer_ms_per_chunk"),
+            "training_history": {
+                "train_loss": [float(v) for v in hist.get("train_loss", [])],
+                "val_rel_l2": [float(m["rel_l2"]) if m and "rel_l2" in m else None for m in hist.get("val", [])],
+                **history_extras(hist),
+            },
+            **out["validator_meta"],
+        }

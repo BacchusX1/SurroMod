@@ -18,7 +18,7 @@ import type {
   Tab,
   Theme,
 } from './types';
-import { defaultHyperparams, categoryMeta } from './catalog';
+import { defaultHyperparams, categoryMeta, regressorDefaults } from './catalog';
 import * as api from './api';
 
 // ─── IDs ────────────────────────────────────────────────────────────────────
@@ -130,7 +130,7 @@ const serializeEdges = (edges: SurroEdge[]): api.SerializedEdge[] =>
 function normalizeNode(n: api.SerializedNode): SurroNode | null {
   const data = { ...(n.data as SurroNodeData) };
   if (!(data.category in categoryMeta)) return null;
-  if (data.category === 'regressor' && !['MLP', 'KRR', 'FiniteGraphV4'].includes(data.model)) return null;
+  if (data.category === 'regressor' && !(data.model in regressorDefaults)) return null;
   if (data.category === 'feature_engineering' && !['PCA', 'Scaler', 'Autoencoder', 'DatasetSplit'].includes(data.method)) {
     return null;
   }

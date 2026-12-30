@@ -17,11 +17,16 @@ export type NodeCategory =
   | 'postprocessing'
   | 'code_exporter';
 
-export type RegressorModel = 'MLP' | 'KRR' | 'FiniteGraphV4';
+export type FieldModel =
+  | 'FiniteGraphV4' | 'DNN' | 'PINN' | 'PointNet' | 'CNN3D' | 'FNO3D'
+  | 'GraphSAGE' | 'DGCNN' | 'GAT' | 'Transolver'
+  | 'GINO' | 'UFNO3D' | 'AFNO3D' | 'DeepONet' | 'PTv3' | 'GNOT' | 'Galerkin' | 'UPT' | 'MeshGraphNet' | 'BSMSGNN';
+export type RegressorModel = 'MLP' | 'KRR' | FieldModel;
 export type FeatureEngineeringMethod = 'PCA' | 'Scaler' | 'Autoencoder' | 'DatasetSplit';
 export type HPTunerMethod = 'AgentBased';
 export type ValidatorKind = 'regressor_validator' | 'flow_forecast_v4_validator';
-export type PostprocessingKind = 'field_slice_video';
+export type PostprocessingKind =
+  | 'field_slice_video' | 'benchmark_report' | 'training_explorer' | 'error_explorer' | 'slice_explorer';
 export type RegressorRole = 'transform' | 'final';
 
 export type HyperParams = Record<string, string | number | boolean>;
@@ -227,8 +232,19 @@ export interface TrainedModelResult {
   metrics?: Metrics | null;
   is_trained?: boolean;
   n_params?: number;
+  /** Field-model benchmark extras. */
+  train_seconds?: number;
+  infer_ms_per_chunk?: number;
   n_test_chunks?: number;
-  training_history?: { train_loss: number[]; val_rel_l2: (number | null)[] };
+  training_history?: {
+    train_loss: number[]; val_rel_l2: (number | null)[];
+    val_mse?: (number | null)[]; val_mae?: (number | null)[]; train_rel_l2?: (number | null)[];
+    lr?: number[]; epoch_seconds?: number[]; grad_norm?: number[]; elapsed_seconds?: number[];
+    stopped_by?: string | null;
+  };
+  diagnostics?: Diagnostics | null;
+  learning?: LearningStats;
+  kind?: string;
 }
 
 export interface VideoResult {
@@ -238,12 +254,69 @@ export interface VideoResult {
   video_version?: number;
 }
 
+/** Per-chunk forecast diagnostics (backend: finite_graph/diagnostics.py). */
+export interface ChunkDiag {
+  name: string; sim: string; geom: string; chunk: number;
+  rel_l2: number; mae: number; mse: number; pers_rel_l2: number; skill: number;
+  rel_step: number[]; pers_step: number[]; rel_comp: number[]; wall_band: (number | null)[];
+  ke_ratio?: number; mag_bias?: number; err_p95?: number; div_pred?: number; div_true?: number; vort_ratio?: number;
+}
+
+export interface Diagnostics {
+  n_chunks: number;
+  mean: Record<string, number | null>;
+  median_rel_l2: number; p90_rel_l2: number; max_rel_l2: number; std_rel_l2: number;
+  horizon: { rel_l2: number[]; persistence: number[] };
+  component: { labels: string[]; rel_l2: number[] };
+  wall_band: { labels: string[]; rel_l2: number[] };
+  by_geometry: Record<string, { rel_l2: number; n: number }>;
+  per_chunk?: ChunkDiag[];
+}
+
+export interface LearningStats {
+  n_epochs: number; skill?: number | null; verdict?: string; verdict_text?: string;
+  first_val?: number; best_val?: number; best_epoch?: number; epochs_to_90?: number; improvement?: number;
+  tail_slope?: number; instability?: number; gap?: number | null; train_seconds?: number | null;
+  gain_per_min?: number | null; stopped_by?: string | null;
+}
+
+/** Raw ``core.train`` history as stored next to the checkpoint. */
+export interface RunHistory {
+  train_loss: number[];
+  val: ({ rel_l2: number; mae: number; mse: number } | Record<string, never>)[];
+  train_eval?: ({ rel_l2: number; mae: number; mse: number } | Record<string, never>)[];
+  lr?: number[]; epoch_seconds?: number[]; grad_norm?: number[]; elapsed_seconds?: number[];
+  stopped_by?: string;
+}
+
+export interface RunSummary {
+  label: string; model: string; key: string; seed: number;
+  hyperparams: Record<string, unknown>;
+  metrics: Metrics; diagnostics?: Diagnostics; learning?: LearningStats;
+  training_history?: RunHistory;
+  n_params: number; train_seconds: number; infer_ms_per_chunk: number; saved_at: number;
+}
+
+export interface ExplorerResult { explorer: string; models: string[]; model_keys: string[] }
+
+export interface ReportResult {
+  report_file: string;
+  report_version?: number;
+  samples: number[];
+  cases: string[];
+  models: string[];
+  table: { label: string; rel_l2: number | null; mae: number | null; mse: number | null;
+           n_params: number | null; train_s: number | null; infer_ms: number | null }[];
+}
+
 export type NodeResult =
   | DataSummaryResult
   | TrainedModelResult
   | ValidatorResult
   | MultiModelValidatorResult
-  | VideoResult;
+  | VideoResult
+  | ReportResult
+  | ExplorerResult;
 
 // ─── Notifications ──────────────────────────────────────────────────────────
 

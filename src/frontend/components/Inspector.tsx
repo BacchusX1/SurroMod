@@ -17,6 +17,7 @@ import InputSection from './inspector/InputSection';
 import AgentTunerSection from './inspector/AgentTunerSection';
 import NodeResultView from './inspector/Results';
 import SliceVideoSection from './inspector/SliceVideoSection';
+import ExplorerSection from './inspector/ExplorerSection';
 
 // ─── Per-category settings ──────────────────────────────────────────────────
 
@@ -67,7 +68,7 @@ function RegressorSection({ id, data }: { id: string; data: RegressorNodeData })
   const updateNodeData = useStore((s) => s.updateNodeData);
   return (
     <>
-      {data.model !== 'FiniteGraphV4' && (
+      {(data.model === 'MLP' || data.model === 'KRR') && (
         <div className="field">
           <span className="field__label" title="A transform regressor passes its predictions downstream as features.">
             Role<span className="field__hint-dot" aria-hidden="true">?</span>
@@ -108,7 +109,7 @@ function RBLSection({ id, data }: { id: string; data: RBLNodeData }) {
 function ValidatorSection({ id, data }: { id: string; data: ValidatorNodeData }) {
   const updateNodeData = useStore((s) => s.updateNodeData);
   if (data.validatorKind === 'flow_forecast_v4_validator') {
-    return <p className="muted">Connect a Finite Graph v4 regressor. Metrics are computed on its test chunks.</p>;
+    return <p className="muted">Connect a field-model regressor (Finite Graph v4, DNN, PINN, CNN, …). Metrics are computed on its test chunks.</p>;
   }
   return (
     <>
@@ -172,9 +173,23 @@ function NodeSettings({ node }: { node: SurroNode }) {
     case 'validator':
       return <Section title="Settings"><ValidatorSection id={id} data={data} /></Section>;
     case 'postprocessing':
+      if (['training_explorer', 'error_explorer', 'slice_explorer'].includes(data.postprocessingKind)) {
+        return <Section title="Explorer"><ExplorerSection id={id} kind={data.postprocessingKind} hyperparams={data.hyperparams} /></Section>;
+      }
+      if (data.postprocessingKind === 'benchmark_report') {
+        return (
+          <Section title="Parameters">
+            <p className="muted">
+              Connect every regressor to compare (they must share one Dataset Split). Run builds an HTML with
+              scalar metrics and a slice video per model for each listed test sample.
+            </p>
+            <HyperParamsSection id={id} hyperparams={data.hyperparams} />
+          </Section>
+        );
+      }
       return (
         <Section title="Parameters">
-          <p className="muted">Needs a trained Finite Graph v4 upstream (a regressor or Flow Forecast Validator).</p>
+          <p className="muted">Needs a trained field-model upstream (a regressor or Flow Forecast Validator).</p>
           <HyperParamsSection id={id} hyperparams={data.hyperparams} />
           <SliceVideoSection id={id} hyperparams={data.hyperparams} />
         </Section>

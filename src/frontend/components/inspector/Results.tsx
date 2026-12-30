@@ -7,10 +7,12 @@ import type {
   TrainedModelResult,
   ValidatorResult,
   VideoResult,
+  ReportResult,
 } from '../../types';
 import { fmtMetric } from '../../catalog';
 import { reportUrl } from '../../api';
 import { Section, SegmentedControl } from './Fields';
+import { GroupedBars, LineChart } from '../charts/Plot';
 
 const LossCurve = lazy(() => import('../charts/LossCurve'));
 
@@ -124,8 +126,15 @@ function TrainedModelView({ result }: { result: TrainedModelResult }) {
         <Section title={result.n_test_chunks != null || history ? 'Test metrics' : 'Training metrics'}>
           <MetricsGrid metrics={result.metrics} />
           {result.n_params != null && <p className="muted">{result.n_params.toLocaleString()} trainable parameters</p>}
+          {result.train_seconds != null && (
+            <p className="muted">
+              {result.train_seconds > 0 ? `Trained in ${result.train_seconds.toLocaleString()} s` : 'Checkpoint reused (no training)'}
+              {result.infer_ms_per_chunk != null && ` · ${result.infer_ms_per_chunk.toLocaleString()} ms inference / chunk`}
+            </p>
+          )}
         </Section>
       )}
+      <DiagnosticsMini result={result} />
       {history && history.train_loss.length > 0 && (
         <Section title="Training history">
           <Suspense fallback={<p className="muted">Loading chart…</p>}>
@@ -133,6 +142,37 @@ function TrainedModelView({ result }: { result: TrainedModelResult }) {
           </Suspense>
         </Section>
       )}
+    </>
+  );
+}
+
+/** Skill, forecast-horizon / component / wall-band breakdown and learning verdict of a field model. */
+function DiagnosticsMini({ result }: { result: TrainedModelResult }) {
+  const d = result.diagnostics;
+  const l = result.learning;
+  if (!d) return null;
+  const hz = d.horizon.rel_l2.map((_, i) => i + 1);
+  return (
+    <>
+      <Section title="Forecast quality">
+        <dl className="metrics">
+          {[['Skill vs persistence', d.mean.skill, 3], ['Persistence rel-L2', d.mean.pers_rel_l2, 4], ['Median chunk', d.median_rel_l2, 4], ['P90 chunk', d.p90_rel_l2, 4],
+            ['Energy ratio', d.mean.ke_ratio, 3], ['Vorticity ratio', d.mean.vort_ratio, 3]].map(([k, v, p]) => (
+            <div key={String(k)} className="metrics__item"><dt>{k}</dt><dd>{typeof v === 'number' ? v.toFixed(Number(p)) : '—'}</dd></div>
+          ))}
+        </dl>
+        {l?.verdict && <p><span className={`verdict verdict--${l.verdict}`}>{l.verdict.replace('_', ' ')}</span> <span className="muted">{l.verdict_text}</span></p>}
+      </Section>
+      <Section title="Error vs. forecast step">
+        <LineChart height={200} xLabel="step" yLabel="rel_l2" series={[
+          { id: 'm', label: 'model', color: '#38bdf8', x: hz, y: d.horizon.rel_l2 },
+          { id: 'p', label: 'persistence', color: '#94a3b8', dash: true, x: hz, y: d.horizon.persistence },
+        ]} />
+      </Section>
+      <Section title="Error by component / wall distance">
+        <GroupedBars height={170} cats={[...d.component.labels, ...d.wall_band.labels]}
+          series={[{ id: 'e', label: 'rel_l2', color: '#818cf8', values: [...d.component.rel_l2, ...d.wall_band.rel_l2] }]} />
+      </Section>
     </>
   );
 }
@@ -169,8 +209,23 @@ function VideoView({ result }: { result: VideoResult }) {
   );
 }
 
+function ReportView({ result }: { result: ReportResult }) {
+  const url = reportUrl(result.report_file, result.report_version);
+  return (
+    <Section
+      title={`Benchmark · ${result.models.length} models`}
+      aside={<a className="link" href={url} target="_blank" rel="noreferrer">Open in new tab</a>}
+    >
+      <p className="muted">Samples {result.samples.join(', ')} · {result.cases.join(', ')}</p>
+      <iframe className="report-frame" src={url} title="Benchmark report" />
+    </Section>
+  );
+}
+
 /** Renders whatever the last pipeline run produced for a node. */
 export default function NodeResultView({ result, plotsPerRow }: { result: NodeResult; plotsPerRow: number }) {
+  if ('explorer' in result) return <p className="muted">{result.models.length} models attached: {result.models.join(', ')}. Open the explorer from the node settings.</p>;
+  if ('report_file' in result) return <ReportView result={result} />;
   if ('video_file' in result) return <VideoView result={result} />;
   if ('multi_model' in result) return <MultiModelView result={result} plotsPerRow={plotsPerRow} />;
   if ('per_label' in result) return <SingleModelView result={result} />;
