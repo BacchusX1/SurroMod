@@ -189,3 +189,7 @@ pip-licenses --with-system --with-license-file --output-file THIRD-PARTY-BACKEND
 # Frontend
 npx license-checker --summary --production > ../../THIRD-PARTY-FRONTEND.txt
 ```
+
+## License
+
+SurroMod is released under the [MIT License](./LICENSE).
